@@ -140,6 +140,15 @@ const DEFAULT_MARKETING_CAMPAIGN = {
   promoPopupTitle: '¡Aprovechá Precios de Black Friday en StreamePro!',
   promoPopupDescription: 'Activá tus títulos favoritos de PS5 y PS4, Combos Streaming 4K y saldo digital con garantía oficial y entrega express en 60-90 minutos.',
   promoPopupCtaLabel: 'Ver Catálogo Black Friday',
+  // Sección Juegos Black Friday Editable desde Panel (títulos destacados y banner /juegos)
+  gamingBfBannerEnabled: true,
+  gamingBfTitle: 'BLACK FRIDAY TERMINA:',
+  gamingBfEndDate: '2026-12-01T23:59',
+  gamingBfCountdownText: '',
+  gamingBfSubtitle: 'Aprovechá precios especiales en licencias 100% originales para PS5, PS4 y PS3 con hasta 80% OFF y entrega garantizada en 60-90 min.',
+  gamingBfButtonLabel: 'Ver Solo Ofertas Black Friday',
+  blackFridayFeaturedGameIds: [],
+  blackFridayFeaturedComboIds: [],
   updatedAt: ''
 }
 
@@ -5159,11 +5168,15 @@ export const useAdminStore = defineStore('admin', {
           planLabel: s.planLabel || '1 Pantalla',
           units: Number(s.units || 1),
           regularPrice: Number(s.regularPrice || 0),
-          cost: Number(s.cost || 0)
+          cost: Number(s.cost || 0),
+          ...(s.itemKind ? { itemKind: s.itemKind } : {}),
+          ...(s.gameId ? { gameId: s.gameId } : {}),
+          ...(s.licenseType ? { licenseType: s.licenseType } : {}),
+          ...(s.image ? { image: s.image } : {})
         })),
         options: Array.isArray(options) ? JSON.parse(JSON.stringify(options)) : [],
         logos: Array.isArray(logos) ? logos : [],
-        image: image || '',
+        image: image || '/flyers/combos/combo-default.jpg',
         originalPrice: origPrice,
         promoPrice: finalPromo,
         providerCost: costTotal,
@@ -5548,6 +5561,26 @@ export const useAdminStore = defineStore('admin', {
       const game = this.gamingProducts.find(g => g.id === gameId)
       if (!game || !game.providers?.[providerKey]) return false
       game.providers[providerKey][field] = Number(newPrice) || 0
+      this.persist(DB_KEYS.GAMING_PRODUCTS)
+      return true
+    },
+    setGamingBlackFridayConfig(gameId, isBlackFriday, offerPct = 60) {
+      const idx = this.gamingProducts.findIndex(g => g.id === gameId)
+      if (idx === -1) return false
+      const game = { ...this.gamingProducts[idx] }
+      game.isBlackFriday = Boolean(isBlackFriday)
+      if (Boolean(isBlackFriday)) {
+        game.offerPct = Math.min(90, Math.max(5, Number(offerPct || game.offerPct || 60)))
+      } else {
+        delete game.offerPct
+      }
+      this.gamingProducts = [
+        ...this.gamingProducts.slice(0, idx),
+        game,
+        ...this.gamingProducts.slice(idx + 1)
+      ]
+      this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
+      invalidateGamingCache()
       this.persist(DB_KEYS.GAMING_PRODUCTS)
       return true
     },

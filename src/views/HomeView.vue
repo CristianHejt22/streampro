@@ -870,21 +870,35 @@ const onlyGamingFavorites = ref(false)
 const gamingOnlyBlackFriday = ref(false)
 const showSearchSuggestions = ref(false)
 
-// Cuenta regresiva oficial BLACK FRIDAY (Termina el 01/12)
-const blackFridayCountdown = ref('Terminan en 9 d 1 h (01/12)')
+// Cuenta regresiva BLACK FRIDAY editable desde Panel Admin
+const blackFridayCountdown = ref('¡Últimas horas hoy!')
 const updateBlackFridayCountdown = () => {
+  const customText = String(adminStore.marketingCampaign?.gamingBfCountdownText || '').trim()
+  if (customText) {
+    blackFridayCountdown.value = customText
+    return
+  }
+  const rawDate = String(adminStore.marketingCampaign?.gamingBfEndDate || '').trim()
   const now = new Date()
-  const year = now.getFullYear()
-  const target = new Date(year, 11, 1, 23, 59, 59) // 01/12 23:59:59
+  let target = rawDate ? new Date(rawDate) : new Date(now.getFullYear(), 11, 1, 23, 59, 59)
+  if (isNaN(target.getTime())) {
+    target = new Date(now.getFullYear(), 11, 1, 23, 59, 59)
+  }
+  const dd = String(target.getDate()).padStart(2, '0')
+  const mm = String(target.getMonth() + 1).padStart(2, '0')
   const diff = target - now
   if (diff <= 0) {
-    blackFridayCountdown.value = '¡Últimas horas hoy! (01/12)'
+    blackFridayCountdown.value = `¡Últimas horas hoy! (${dd}/${mm})`
     return
   }
   const days = Math.floor(diff / (1000 * 60 * 60 * 24))
   const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60))
-  blackFridayCountdown.value = `Terminan en ${days} d ${hours} h (01/12)`
+  blackFridayCountdown.value = `Terminan en ${days} d ${hours} h (${dd}/${mm})`
 }
+watch(
+  () => [adminStore.marketingCampaign?.gamingBfEndDate, adminStore.marketingCampaign?.gamingBfCountdownText],
+  () => updateBlackFridayCountdown()
+)
 
 const showAdvancedGamingFilters = ref(true)
 
@@ -1820,14 +1834,46 @@ watch(isMercadoPagoAvailable, (avail) => {
 
 // ==========================================
 // 3.5 Selección de Ofertas Gamer para Inicio
+const curatedBlackFridayGames = computed(() => {
+  if (!isGamingNavVisible.value) return []
+  const ids = Array.isArray(adminStore.marketingCampaign?.blackFridayFeaturedGameIds)
+    ? adminStore.marketingCampaign.blackFridayFeaturedGameIds
+    : []
+  if (ids.length === 0) return []
+  const list = adminStore.processedGamingProducts || []
+  return ids.map(id => list.find(g => g.id === id)).filter(Boolean)
+})
+
 const homeFeaturedGaming = computed(() => {
   if (!isGamingNavVisible.value) return []
+  const curated = curatedBlackFridayGames.value
   const list = adminStore.processedGamingProducts || []
   const allowedPlatforms = resellerShopConfig.value?.enabledGamingPlatforms || []
-  if (allowedPlatforms.length > 0) {
-    return list.filter(g => allowedPlatforms.some(plat => g.platform && g.platform.includes(plat))).slice(0, 4)
+  const pool = allowedPlatforms.length > 0
+    ? list.filter(g => allowedPlatforms.some(plat => g.platform && g.platform.includes(plat)))
+    : list
+  if (curated.length > 0) {
+    const merged = [...curated]
+    for (const g of pool) {
+      if (merged.length >= 4) break
+      if (!merged.some(m => m.id === g.id)) merged.push(g)
+    }
+    return merged.slice(0, 4)
   }
-  return list.slice(0, 4)
+  return pool.slice(0, 4)
+})
+
+const popupFeaturedPackages = computed(() => {
+  if (!isCombosNavVisible.value) return []
+  const list = (adminStore.computedPackages || adminStore.packages || []).filter(p => p.active)
+  const ids = Array.isArray(adminStore.marketingCampaign?.blackFridayFeaturedComboIds)
+    ? adminStore.marketingCampaign.blackFridayFeaturedComboIds
+    : []
+  if (ids.length > 0) {
+    const matched = ids.map(id => list.find(p => p.id === id)).filter(Boolean)
+    if (matched.length > 0) return matched.slice(0, 2)
+  }
+  return list.slice(0, 2)
 })
 
 // CARTEL INTERACTIVO POPUP DE JUEGOS (1 O 2 AL DÍA)
@@ -1836,6 +1882,9 @@ const showGamingAttentionPopup = ref(false)
 const gamingPopupImpressionKey = 'streamepro_gaming_popup_impressions'
 
 const popupFeaturedGames = computed(() => {
+  if (curatedBlackFridayGames.value.length > 0) {
+    return curatedBlackFridayGames.value.slice(0, 3)
+  }
   if (homeFeaturedGaming.value && homeFeaturedGaming.value.length > 0) {
     return homeFeaturedGaming.value.slice(0, 3)
   }
@@ -2974,6 +3023,7 @@ const packageCategoryCounts = computed(() => {
   return {
     all: active.length,
     streaming: active.filter(p => !p.category || p.category === 'streaming').length,
+    gaming: active.filter(p => p.category === 'gaming').length,
     internet: active.filter(p => p.category === 'internet').length,
     reseller: active.filter(p => p.category === 'iptv_reseller' || p.category === 'reseller').length
   }
@@ -2989,6 +3039,7 @@ const filteredPackages = computed(() => {
     if (packageCategoryFilter.value !== 'all') {
       const cat = p.category || 'streaming'
       if (packageCategoryFilter.value === 'streaming' && cat !== 'streaming') return false
+      if (packageCategoryFilter.value === 'gaming' && cat !== 'gaming') return false
       if (packageCategoryFilter.value === 'internet' && cat !== 'internet') return false
       if (packageCategoryFilter.value === 'reseller' && (cat !== 'iptv_reseller' && cat !== 'reseller')) return false
     }
@@ -3192,7 +3243,7 @@ watch(
 // OPCIONES SELECCIONABLES DE COMBOS & ARMADOR A MEDIDA EN CATÁLOGO
 // ==========================================
 const selectedComboOptionId = ref({})
-const showCustomComboBuilder = ref(true)
+const showCustomComboBuilder = ref(false)
 const customComboDuration = ref('30')
 const customComboSelections = ref([
   { platform: 'Max', planKey: '1_perfil' },
@@ -5043,38 +5094,22 @@ const submitOrder = async () => {
             :class="['glass-panel rounded-2xl sm:rounded-3xl p-4 sm:p-6 border flex flex-col justify-between relative group hover:shadow-2xl hover:shadow-pink-500/10 transition-all duration-300', highlightedPackageId === String(pkg.id).toLowerCase() || highlightedPackageId === String(pkg.sku || '').toLowerCase() ? 'border-pink-500 shadow-[0_0_35px_rgba(236,72,153,0.35)] ring-2 ring-pink-400 scale-[1.02]' : 'border-white/[0.08] hover:border-pink-500/40']"
           >
             <div class="space-y-4">
-              <!-- Arte promocional superior si existe -->
-              <div v-if="pkg.image || true" class="relative -mx-4 -mt-4 sm:-mx-6 sm:-mt-6 mb-3 h-36 sm:h-44 rounded-t-2xl sm:rounded-t-3xl overflow-hidden bg-slate-950 border-b border-pink-500/20">
-                <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" :alt="pkg.title" class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
-                <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent"></div>
-                <div class="absolute top-3 left-3">
+              <!-- Banner ajustado visible por defecto en combos -->
+              <div class="relative -mx-4 -mt-4 sm:-mx-6 sm:-mt-6 mb-3 aspect-[16/9] rounded-t-2xl sm:rounded-t-3xl overflow-hidden bg-slate-950 border-b border-pink-500/20">
+                <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" loading="lazy" />
+                <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" :alt="pkg.title" class="relative z-10 w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.03]" loading="lazy" />
+                <div class="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-slate-950/90 to-transparent z-10 pointer-events-none"></div>
+                <div class="absolute top-3 left-3 z-20">
                   <span class="text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-pink-500 to-rose-500 text-white px-3 py-1 rounded-full shadow-lg">
                     {{ pkg.badge || '🔥 OFERTA' }}
                   </span>
                 </div>
-                <div class="absolute top-3 right-3 flex items-center gap-1.5">
+                <div class="absolute top-3 right-3 z-20 flex items-center gap-1.5">
                   <span class="text-[10px] font-bold text-emerald-300 bg-slate-950/90 backdrop-blur-md px-2 py-0.5 rounded-full border border-emerald-500/40 shadow">
                     ⏱️ {{ getComboDurationDisplay(pkg) }} Días
                   </span>
                   <span class="text-[10px] font-bold text-sky-300 bg-slate-950/90 backdrop-blur-md px-2.5 py-0.5 rounded-full border border-sky-500/40 shadow font-mono">
                     📱 {{ getComboDevicesDisplay(pkg) }}
-                  </span>
-                </div>
-              </div>
-
-              <div v-else class="flex justify-between items-start gap-2">
-                <span class="text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-pink-500 to-rose-500 text-white px-3 py-1 rounded-full shadow-sm">
-                  {{ pkg.badge || '🔥 OFERTA' }}
-                </span>
-                <div class="flex items-center gap-1.5">
-                  <span class="text-[10px] font-mono text-emerald-300 bg-slate-900 px-2 py-0.5 rounded border border-emerald-500/30">
-                    ⏱️ {{ getComboDurationDisplay(pkg) }} Días
-                  </span>
-                  <span class="text-[10px] font-mono text-sky-300 bg-slate-900 px-2 py-0.5 rounded border border-sky-500/30 font-bold">
-                    📱 {{ getComboDevicesDisplay(pkg) }}
-                  </span>
-                  <span class="text-[11px] font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                    {{ pkg.services.length }} Plataformas
                   </span>
                 </div>
               </div>
@@ -5097,7 +5132,7 @@ const submitOrder = async () => {
                   class="flex items-center justify-between text-xs bg-slate-900/60 px-2.5 py-1.5 rounded-xl border border-slate-800/60"
                 >
                   <div class="flex items-center gap-2">
-                    <span>{{ srv.platform === 'Netflix' ? '🍿' : srv.platform === 'Netflix Perfil Extra' ? '⭐' : srv.platform === 'Spotify' ? '🎧' : srv.platform === 'Max' ? '🎬' : srv.platform === 'Disney+' ? '✨' : srv.platform === 'IPTV' ? '📺' : '🎬' }}</span>
+                    <span>{{ (srv.itemKind === 'gaming' || srv.gameId) ? '🎮' : srv.platform === 'Netflix' ? '🍿' : srv.platform === 'Netflix Perfil Extra' ? '⭐' : srv.platform === 'Spotify' ? '🎧' : srv.platform === 'Max' ? '🎬' : srv.platform === 'Disney+' ? '✨' : srv.platform === 'IPTV' ? '📺' : '🎬' }}</span>
                     <strong class="text-white">{{ srv.platform }}</strong>
                     <span class="text-[10px] text-pink-300 font-mono">({{ srv.planLabel }})</span>
                   </div>
@@ -5605,7 +5640,7 @@ const submitOrder = async () => {
               class="text-xs font-black bg-gradient-to-r from-purple-500/25 to-pink-500/25 hover:from-purple-500/40 hover:to-pink-500/40 text-pink-200 border border-pink-500/40 px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 shadow-sm transition"
             >
               <span>🎁</span>
-              <span>Armar Combo / Packs ({{ adminStore.packages.filter(p => p.active).length }}) →</span>
+              <span>Ver Combos ({{ adminStore.packages.filter(p => p.active).length }}) →</span>
             </RouterLink>
             <span class="text-xs font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30 px-3.5 py-1.5 rounded-xl flex items-center gap-2 shadow-sm">
               <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
@@ -6051,22 +6086,14 @@ const submitOrder = async () => {
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5 shrink-0 w-full md:w-auto justify-end">
-          <button
-            type="button"
-            @click="showCustomComboBuilder = !showCustomComboBuilder"
-            class="px-4 py-2.5 rounded-xl font-black text-xs bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white border border-pink-400/40 transition-all flex items-center gap-1.5 shadow-lg cursor-pointer"
-          >
-            <span>🧩</span>
-            <span>{{ showCustomComboBuilder ? 'Ocultar Armador de Combo' : 'Armar Combo a Medida' }}</span>
-          </button>
           <a 
-            :href="getWhatsAppContactUrl('¡Hola! Me gustaría armar un combo personalizado a mi medida.')"
+            :href="getWhatsAppContactUrl('¡Hola! Me gustaría consultar o armar un combo personalizado a mi medida.')"
             target="_blank"
             rel="noopener noreferrer"
             class="px-4 py-2.5 rounded-xl font-bold text-xs bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 transition-all flex items-center gap-1.5 shadow-sm"
           >
             <span>💬</span>
-            <span>Consultar por WhatsApp</span>
+            <span>Combo a Medida por WhatsApp</span>
           </a>
           <button 
             v-if="isPhysicalNavVisible"
@@ -6103,6 +6130,17 @@ const submitOrder = async () => {
           </span>
         </button>
         <button
+          v-if="packageCategoryCounts.gaming > 0"
+          type="button"
+          @click="packageCategoryFilter = 'gaming'"
+          :class="['px-3.5 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer flex items-center gap-1.5', packageCategoryFilter === 'gaming' ? 'bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-md shadow-indigo-500/20' : 'bg-slate-900/80 text-slate-300 hover:text-white border border-slate-800']"
+        >
+          <span>🎮 Juegos / Black Friday</span>
+          <span class="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-black/20 font-black">
+            {{ packageCategoryCounts.gaming }}
+          </span>
+        </button>
+        <button
           type="button"
           @click="packageCategoryFilter = 'internet'"
           :class="['px-3.5 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer flex items-center gap-1.5', packageCategoryFilter === 'internet' ? 'bg-gradient-to-r from-cyan-500 to-blue-500 text-white shadow-md shadow-cyan-500/20' : 'bg-slate-900/80 text-slate-300 hover:text-white border border-slate-800']"
@@ -6125,103 +6163,6 @@ const submitOrder = async () => {
         </button>
       </div>
 
-      <!-- ARMADOR INTERACTIVO: COMBO A MEDIDA EN EL CATÁLOGO -->
-      <div v-if="showCustomComboBuilder && availableComboBuilderPlatforms.length >= 2" class="bg-gradient-to-br from-slate-950 via-purple-950/25 to-slate-950 border border-pink-500/35 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4">
-        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-white/[0.08] pb-3.5">
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="text-xl">🧩</span>
-              <h4 class="text-base sm:text-lg font-black text-white">Armá tu Combo a Medida en el Catálogo</h4>
-              <span v-if="customComboQuote.discountPercent > 0" class="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                -{{ customComboQuote.discountPercent }}% AHORRO AUTO
-              </span>
-            </div>
-            <p class="text-xs text-slate-400 mt-0.5">Elegí 2 o más servicios, seleccioná sus opciones de pantallas y duración, y agregalo directo al carrito.</p>
-          </div>
-          <div class="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-bold">
-            <button
-              type="button"
-              @click="customComboDuration = '30'"
-              :class="['px-3 py-1 rounded-lg transition cursor-pointer', customComboDuration === '30' ? 'bg-pink-500 text-white' : 'text-slate-400 hover:text-white']"
-            >30 Días</button>
-            <button
-              type="button"
-              @click="customComboDuration = '60'"
-              :class="['px-3 py-1 rounded-lg transition cursor-pointer', customComboDuration === '60' ? 'bg-pink-500 text-white' : 'text-slate-400 hover:text-white']"
-            >60 Días (+Extra OFF)</button>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-          <div
-            v-for="platKey in availableComboBuilderPlatforms"
-            :key="platKey"
-            :class="[
-              'p-3 rounded-2xl border transition flex flex-col justify-between gap-2',
-              getCustomComboSelection(platKey)
-                ? 'bg-pink-950/35 border-pink-400/70 shadow-md shadow-pink-500/10'
-                : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
-            ]"
-          >
-            <div class="flex items-center justify-between gap-2 cursor-pointer" @click="togglePlatformInCustomCombo(platKey)">
-              <span class="text-xs font-black text-white truncate">{{ adminStore.pricingCatalog?.[platKey]?.name || platKey }}</span>
-              <span
-                :class="[
-                  'w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0',
-                  getCustomComboSelection(platKey) ? 'bg-pink-500 text-white' : 'bg-slate-800 text-slate-400'
-                ]"
-              >{{ getCustomComboSelection(platKey) ? '✓' : '+' }}</span>
-            </div>
-            <div v-if="getCustomComboSelection(platKey)">
-              <select
-                :value="getCustomComboSelection(platKey).planKey"
-                @change="setCustomComboPlan(platKey, $event.target.value)"
-                class="w-full bg-slate-950 border border-pink-500/40 rounded-lg p-1.5 text-[11px] text-pink-200 font-semibold outline-none cursor-pointer"
-              >
-                <option
-                  v-for="(pl, pKey) in (adminStore.pricingCatalog?.[platKey]?.plans || {})"
-                  :key="pKey"
-                  :value="pKey"
-                >
-                  {{ pl.label }} · ${{ Number(pl.clientPrice || 0).toLocaleString('es-AR') }}
-                </option>
-              </select>
-            </div>
-            <div v-else class="text-[10px] text-slate-500 font-mono cursor-pointer" @click="togglePlatformInCustomCombo(platKey)">
-              Desde ${{ Math.min(...Object.values(adminStore.pricingCatalog?.[platKey]?.plans || {}).map(p => Number(p.clientPrice || 0)).filter(Boolean)).toLocaleString('es-AR') }}
-            </div>
-          </div>
-        </div>
-
-        <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-slate-950/90 p-4 rounded-2xl border border-pink-500/25">
-          <div class="space-y-0.5">
-            <span class="text-[10px] uppercase tracking-wider font-bold text-slate-400 block">
-              {{ customComboQuote.services.length }} plataformas · {{ customComboQuote.durationDays }} Días
-            </span>
-            <div class="flex items-baseline gap-2.5">
-              <span class="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-pink-400 to-amber-300 font-mono">
-                ${{ Number(customComboQuote.promoPrice || 0).toLocaleString('es-AR') }} ARS
-              </span>
-              <span v-if="customComboQuote.originalPrice > customComboQuote.promoPrice" class="text-xs text-slate-500 line-through font-mono">
-                ${{ Number(customComboQuote.originalPrice || 0).toLocaleString('es-AR') }} ARS
-              </span>
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              @click="shareCustomComboWhatsApp"
-              class="px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/40 font-bold text-xs cursor-pointer transition"
-            >💬 Consultar</button>
-            <button
-              type="button"
-              @click="addCustomComboToCart"
-              class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white font-black text-xs shadow-lg cursor-pointer transition active:scale-95"
-            >+ Agregar Combo Armado al Carrito</button>
-          </div>
-        </div>
-      </div>
-
       <!-- Grid de Paquetes -->
       <div v-if="filteredPackages.length === 0" class="text-center py-16 bg-slate-900/40 rounded-3xl border border-slate-800 text-slate-400">
         <span class="text-3xl block mb-2">🔍</span>
@@ -6237,39 +6178,22 @@ const submitOrder = async () => {
           :class="['glass-panel rounded-3xl p-6 border flex flex-col justify-between relative group hover:shadow-2xl hover:shadow-pink-500/10 transition-all duration-300', highlightedPackageId === String(pkg.id).toLowerCase() || highlightedPackageId === String(pkg.sku || '').toLowerCase() ? 'border-pink-500 shadow-[0_0_35px_rgba(236,72,153,0.35)] ring-2 ring-pink-400 scale-[1.02]' : 'border-white/[0.08] hover:border-pink-500/40']"
         >
           <div class="space-y-4">
-            <!-- Header con Flyer Artwork si existe -->
-            <div v-if="pkg.image || true" class="relative -mx-6 -mt-6 mb-3 h-48 rounded-t-3xl overflow-hidden bg-slate-950 border-b border-pink-500/20">
-              <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" :alt="pkg.title" class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
-              <div class="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent"></div>
-              <div class="absolute top-3 left-3">
+            <!-- Banner ajustado visible por defecto en combos -->
+            <div class="relative -mx-6 -mt-6 mb-3 aspect-[16/9] rounded-t-3xl overflow-hidden bg-slate-950 border-b border-pink-500/20">
+              <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" loading="lazy" />
+              <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" :alt="pkg.title" class="relative z-10 w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.03]" loading="lazy" />
+              <div class="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-slate-950/90 to-transparent z-10 pointer-events-none"></div>
+              <div class="absolute top-3 left-3 z-20">
                 <span class="text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-pink-500 to-rose-500 text-white px-3 py-1 rounded-full shadow-lg">
                   {{ pkg.badge || '🔥 OFERTA' }}
                 </span>
               </div>
-              <div class="absolute top-3 right-3 flex items-center gap-1.5">
+              <div class="absolute top-3 right-3 z-20 flex items-center gap-1.5">
                 <span class="text-[10px] font-bold text-emerald-300 bg-slate-950/90 backdrop-blur-md px-2 py-0.5 rounded-full border border-emerald-500/40 shadow">
                   ⏱️ {{ getComboDurationDisplay(pkg) }} Días
                 </span>
                 <span class="text-[10px] font-bold text-sky-300 bg-slate-950/90 backdrop-blur-md px-2.5 py-0.5 rounded-full border border-sky-500/40 shadow font-mono">
                   📱 {{ getComboDevicesDisplay(pkg) }}
-                </span>
-              </div>
-            </div>
-
-            <!-- Header de Tarjeta (cuando no tiene imagen) -->
-            <div v-else class="flex justify-between items-start gap-2">
-              <span class="text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-pink-500 to-rose-500 text-white px-3 py-1 rounded-full shadow-sm">
-                {{ pkg.badge || '🔥 OFERTA' }}
-              </span>
-              <div class="flex items-center gap-1.5">
-                <span class="text-[10px] font-mono text-emerald-300 bg-slate-900 px-2 py-0.5 rounded border border-emerald-500/30">
-                  ⏱️ {{ getComboDurationDisplay(pkg) }} Días
-                </span>
-                <span class="text-[10px] font-mono text-sky-300 bg-slate-900 px-2 py-0.5 rounded border border-sky-500/30 font-bold">
-                  📱 {{ getComboDevicesDisplay(pkg) }}
-                </span>
-                <span class="text-[11px] font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                  {{ pkg.services.length }} {{ pkg.category === 'internet' ? 'Vías' : 'Plataformas' }}
                 </span>
               </div>
             </div>
@@ -6295,7 +6219,7 @@ const submitOrder = async () => {
                 >
                   <div class="flex items-center gap-2">
                     <span class="text-base">
-                      {{ srv.platform === 'Netflix' ? '🍿' : srv.platform === 'Netflix Perfil Extra' ? '⭐' : srv.platform === 'Spotify' ? '🎧' : srv.platform === 'Max' ? '🎬' : srv.platform === 'Disney+' ? '✨' : srv.platform === 'IPTV' ? '📺' : '🎬' }}
+                      {{ (srv.itemKind === 'gaming' || srv.gameId) ? '🎮' : srv.platform === 'Netflix' ? '🍿' : srv.platform === 'Netflix Perfil Extra' ? '⭐' : srv.platform === 'Spotify' ? '🎧' : srv.platform === 'Max' ? '🎬' : srv.platform === 'Disney+' ? '✨' : srv.platform === 'IPTV' ? '📺' : '🎬' }}
                     </span>
                     <div>
                       <strong class="text-white">{{ srv.platform }}</strong>
@@ -6457,6 +6381,74 @@ const submitOrder = async () => {
         </div>
       </div>
 
+      <!-- Opcional debajo de Combos: Armador a Medida colapsado -->
+      <div v-if="availableComboBuilderPlatforms.length >= 2" class="pt-2 space-y-3">
+        <div class="flex items-center justify-center">
+          <button
+            type="button"
+            @click="showCustomComboBuilder = !showCustomComboBuilder"
+            class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900/80 hover:bg-slate-800 text-pink-200 hover:text-white border border-pink-500/30 transition cursor-pointer flex items-center gap-2"
+          >
+            <span>🧩</span>
+            <span>{{ showCustomComboBuilder ? 'Ocultar Armador a Medida' : '¿Buscás otra combinación? Armá tu Combo a Medida' }}</span>
+          </button>
+        </div>
+
+        <div v-if="showCustomComboBuilder" class="bg-gradient-to-br from-slate-950 via-purple-950/25 to-slate-950 border border-pink-500/35 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4">
+          <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-white/[0.08] pb-3.5">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="text-xl">🧩</span>
+                <h4 class="text-base sm:text-lg font-black text-white">Armá tu Combo a Medida</h4>
+                <span v-if="customComboQuote.discountPercent > 0" class="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                  -{{ customComboQuote.discountPercent }}% AHORRO AUTO
+                </span>
+              </div>
+              <p class="text-xs text-slate-400 mt-0.5">Elegí 2 o más servicios, seleccioná pantallas y duración, y agregalo directo al carrito.</p>
+            </div>
+            <div class="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-bold">
+              <button type="button" @click="customComboDuration = '30'" :class="['px-3 py-1 rounded-lg transition cursor-pointer', customComboDuration === '30' ? 'bg-pink-500 text-white' : 'text-slate-400 hover:text-white']">30 Días</button>
+              <button type="button" @click="customComboDuration = '60'" :class="['px-3 py-1 rounded-lg transition cursor-pointer', customComboDuration === '60' ? 'bg-pink-500 text-white' : 'text-slate-400 hover:text-white']">60 Días (+Extra OFF)</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+            <div
+              v-for="platKey in availableComboBuilderPlatforms"
+              :key="platKey"
+              :class="['p-3 rounded-2xl border transition flex flex-col justify-between gap-2', getCustomComboSelection(platKey) ? 'bg-pink-950/35 border-pink-400/70 shadow-md shadow-pink-500/10' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700']"
+            >
+              <div class="flex items-center justify-between gap-2 cursor-pointer" @click="togglePlatformInCustomCombo(platKey)">
+                <span class="text-xs font-black text-white truncate">{{ adminStore.pricingCatalog?.[platKey]?.name || platKey }}</span>
+                <span :class="['w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0', getCustomComboSelection(platKey) ? 'bg-pink-500 text-white' : 'bg-slate-800 text-slate-400']">{{ getCustomComboSelection(platKey) ? '✓' : '+' }}</span>
+              </div>
+              <div v-if="getCustomComboSelection(platKey)">
+                <select :value="getCustomComboSelection(platKey).planKey" @change="setCustomComboPlan(platKey, $event.target.value)" class="w-full bg-slate-950 border border-pink-500/40 rounded-lg p-1.5 text-[11px] text-pink-200 font-semibold outline-none cursor-pointer">
+                  <option v-for="(pl, pKey) in (adminStore.pricingCatalog?.[platKey]?.plans || {})" :key="pKey" :value="pKey">{{ pl.label }} · ${{ Number(pl.clientPrice || 0).toLocaleString('es-AR') }}</option>
+                </select>
+              </div>
+              <div v-else class="text-[10px] text-slate-500 font-mono cursor-pointer" @click="togglePlatformInCustomCombo(platKey)">
+                Desde ${{ Math.min(...Object.values(adminStore.pricingCatalog?.[platKey]?.plans || {}).map(p => Number(p.clientPrice || 0)).filter(Boolean)).toLocaleString('es-AR') }}
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-slate-950/90 p-4 rounded-2xl border border-pink-500/25">
+            <div class="space-y-0.5">
+              <span class="text-[10px] uppercase tracking-wider font-bold text-slate-400 block">{{ customComboQuote.services.length }} plataformas · {{ customComboQuote.durationDays }} Días</span>
+              <div class="flex items-baseline gap-2.5">
+                <span class="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-pink-400 to-amber-300 font-mono">${{ Number(customComboQuote.promoPrice || 0).toLocaleString('es-AR') }} ARS</span>
+                <span v-if="customComboQuote.originalPrice > customComboQuote.promoPrice" class="text-xs text-slate-500 line-through font-mono">${{ Number(customComboQuote.originalPrice || 0).toLocaleString('es-AR') }} ARS</span>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" @click="shareCustomComboWhatsApp" class="px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/40 font-bold text-xs cursor-pointer transition">💬 Consultar</button>
+              <button type="button" @click="addCustomComboToCart" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white font-black text-xs shadow-lg cursor-pointer transition active:scale-95">+ Agregar Combo Armado al Carrito</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Banner de Navegación Cruzada hacia Suscripciones y Tienda Física -->
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-6 border-t border-white/[0.08]">
         <RouterLink 
@@ -6493,8 +6485,11 @@ const submitOrder = async () => {
     <!-- ==================== SECCIÓN 2.5: VIDEOJUEGOS DIGITALES PS4 / PS5 (PÁGINA DEDICADA) ==================== -->
     <div v-else-if="currentPageSection === 'gaming'" id="videojuegos-digitales" class="space-y-5">
       
-      <!-- CINTA / BANNER SUPERIOR OFICIAL BLACK FRIDAY (PIXELEROS STYLE) -->
-      <div class="rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 bg-gradient-to-r from-amber-500/20 via-orange-500/20 to-red-500/20 border-2 border-amber-400/50 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left relative overflow-hidden">
+      <!-- CINTA / BANNER SUPERIOR OFICIAL BLACK FRIDAY (EDITABLE DESDE PANEL) -->
+      <div
+        v-if="adminStore.marketingCampaign?.gamingBfBannerEnabled !== false"
+        class="rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 bg-gradient-to-r from-amber-500/20 via-orange-500/20 to-red-500/20 border-2 border-amber-400/50 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left relative overflow-hidden"
+      >
         <div class="flex items-center gap-3 relative z-10">
           <div class="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-amber-400 text-slate-950 flex items-center justify-center text-xl sm:text-2xl font-black shrink-0 shadow-lg shadow-amber-400/30">
             🔥
@@ -6502,14 +6497,14 @@ const submitOrder = async () => {
           <div>
             <div class="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
               <span class="text-xs sm:text-sm font-black text-amber-300 uppercase tracking-wider font-mono">
-                BLACK FRIDAY TERMINA:
+                {{ adminStore.marketingCampaign?.gamingBfTitle || 'BLACK FRIDAY TERMINA:' }}
               </span>
               <span class="text-xs sm:text-sm font-mono font-black text-white bg-black/60 px-3 py-1 rounded-xl border border-amber-400/50 shadow animate-pulse">
                 ⏳ {{ blackFridayCountdown }}
               </span>
             </div>
             <p class="text-[11px] sm:text-xs text-slate-300 mt-1 max-w-xl">
-              Aprovechá precios especiales en licencias 100% originales para PS5, PS4 y PS3 con hasta 80% OFF y entrega garantizada en 60-90 min.
+              {{ adminStore.marketingCampaign?.gamingBfSubtitle || 'Aprovechá precios especiales en licencias 100% originales para PS5, PS4 y PS3 con hasta 80% OFF y entrega garantizada en 60-90 min.' }}
             </p>
           </div>
         </div>
@@ -6526,8 +6521,32 @@ const submitOrder = async () => {
             ]"
           >
             <span>⚡</span>
-            <span>{{ gamingOnlyBlackFriday ? 'Ver Todo el Catálogo' : 'Ver Solo Ofertas Black Friday' }}</span>
+            <span>{{ gamingOnlyBlackFriday ? 'Ver Todo el Catálogo' : (adminStore.marketingCampaign?.gamingBfButtonLabel || 'Ver Solo Ofertas Black Friday') }}</span>
           </button>
+        </div>
+      </div>
+
+      <!-- TÍTULOS DESTACADOS BLACK FRIDAY (CURADOS DESDE PANEL ADMIN) -->
+      <div v-if="curatedBlackFridayGames.length > 0" class="bg-slate-950/85 border border-amber-500/30 rounded-2xl p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-black text-amber-300 uppercase tracking-wider">⭐ Títulos Destacados Black Friday</span>
+          <RouterLink v-if="packageCategoryCounts.gaming > 0" to="/combos" class="text-[11px] text-pink-300 hover:text-white font-bold">
+            🎁 Ver Combos por Títulos →
+          </RouterLink>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+          <div
+            v-for="g in curatedBlackFridayGames"
+            :key="'curated-bf-' + g.id"
+            @click="openGamingDetailModal(g)"
+            class="bg-slate-900/90 hover:bg-slate-800 border border-amber-500/25 hover:border-amber-400 rounded-xl p-2 flex items-center gap-2.5 cursor-pointer transition"
+          >
+            <img v-if="g.image" :src="g.image" :alt="g.title" class="w-10 h-12 object-cover rounded-lg shrink-0">
+            <div class="min-w-0">
+              <strong class="text-xs text-white block truncate">{{ g.title }}</strong>
+              <span class="text-[10px] font-mono text-amber-300 font-black block">Prim ${{ Number(g.effectivePrimaryPrice || 0).toLocaleString('es-AR') }}</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -7215,67 +7234,6 @@ const submitOrder = async () => {
 
     <!-- ==================== SECCIÓN 3: CATÁLOGO DE PRODUCTOS FÍSICOS (PÁGINA DEDICADA) ==================== -->
     <div v-else-if="currentPageSection === 'physical'" id="catalogo-fisico" class="space-y-6">
-      <!-- OPCIONES DE COMBOS DESTACADOS DENTRO DEL CATÁLOGO (/catalogo) -->
-      <div v-if="isCombosNavVisible && homeFeaturedPackages.length > 0" class="bg-gradient-to-r from-purple-950/35 via-slate-900/90 to-pink-950/30 border border-pink-500/30 rounded-3xl p-4 sm:p-5 space-y-3 shadow-lg">
-        <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-          <div class="flex items-center gap-2.5">
-            <span class="text-2xl">🎁</span>
-            <div>
-              <h4 class="text-sm sm:text-base font-black text-white">Opciones de Combos Streaming 4K en el Catálogo</h4>
-              <p class="text-[11px] text-slate-400">Sumá combos con descuento o armá el tuyo a medida en un clic.</p>
-            </div>
-          </div>
-          <RouterLink
-            to="/combos"
-            class="px-3.5 py-1.5 rounded-xl bg-pink-500/20 hover:bg-pink-500 text-pink-200 hover:text-white border border-pink-400/40 font-black text-xs transition shrink-0"
-          >
-            Ver Todos &amp; Armar Combo →
-          </RouterLink>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div
-            v-for="pkg in homeFeaturedPackages.slice(0, 3)"
-            :key="'cat-' + pkg.id"
-            class="bg-slate-950/85 border border-white/10 hover:border-pink-400/50 rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
-          >
-            <div class="space-y-1.5">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[10px] font-black text-pink-300 bg-pink-500/15 px-2 py-0.5 rounded-full border border-pink-500/30">{{ pkg.badge || 'COMBO' }}</span>
-                <span class="text-[10px] font-mono text-slate-400">{{ getComboDurationDisplay(pkg) }}d · {{ getComboDevicesDisplay(pkg) }}</span>
-              </div>
-              <strong class="text-xs sm:text-sm font-black text-white block truncate">{{ pkg.title }}</strong>
-              <p class="text-[10px] text-slate-400 truncate">{{ (pkg.services || []).map(s => s.platform).join(' + ') }}</p>
-              <div v-if="getComboActiveOptions(pkg).length > 0" class="flex flex-wrap gap-1 pt-0.5">
-                <button
-                  v-for="opt in getComboActiveOptions(pkg)"
-                  :key="opt.id"
-                  type="button"
-                  @click="selectComboOption(pkg.id, opt.id)"
-                  :class="[
-                    'px-2 py-0.5 rounded-lg text-[9px] font-bold border cursor-pointer transition',
-                    getSelectedComboOption(pkg)?.id === opt.id
-                      ? 'bg-pink-500 text-white border-pink-300'
-                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
-                  ]"
-                >
-                  {{ opt.label }}
-                </button>
-              </div>
-            </div>
-            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
-              <span class="text-sm font-black font-mono text-pink-300">${{ getComboPromoPrice(pkg).toLocaleString('es-AR') }} ARS</span>
-              <button
-                type="button"
-                @click="addPackageToCart(pkg)"
-                class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white font-black text-[11px] cursor-pointer"
-              >
-                + Agregar
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <!-- Mensaje cuando la Tienda Física está desactivada/pausada para visitantes -->
       <div v-if="!isPhysicalNavVisible" class="bg-gradient-to-r from-amber-950/40 via-slate-900 to-slate-950 p-8 sm:p-12 rounded-3xl border border-amber-500/30 text-center space-y-6 shadow-2xl my-6">
         <div class="w-16 h-16 mx-auto rounded-3xl bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center justify-center text-3xl shadow-lg">
@@ -10169,16 +10127,16 @@ const submitOrder = async () => {
         </div>
 
         <!-- Combos Destacados en Oferta dentro del Popup -->
-        <div v-if="isCombosNavVisible && homeFeaturedPackages.length > 0" class="space-y-1.5">
+        <div v-if="isCombosNavVisible && popupFeaturedPackages.length > 0" class="space-y-1.5">
           <div class="flex items-center justify-between text-[11px] font-bold text-slate-300">
-            <span>🎁 Super Combos 4K Recomendados:</span>
+            <span>🎁 Super Combos Recomendados:</span>
             <button type="button" @click="handlePromoPopupExplorePackages" class="text-pink-300 hover:text-white font-mono text-[10px] underline cursor-pointer">
               Ver todos →
             </button>
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div
-              v-for="pkg in homeFeaturedPackages.slice(0, 2)"
+              v-for="pkg in popupFeaturedPackages"
               :key="'pop-pkg-' + pkg.id"
               @click="addPackageToCart(pkg); showGamingAttentionPopup = false"
               class="bg-slate-950/90 border border-pink-500/25 hover:border-pink-400/70 rounded-2xl p-2.5 flex flex-col justify-between cursor-pointer transition hover:scale-[1.01]"

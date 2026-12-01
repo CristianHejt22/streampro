@@ -1654,6 +1654,21 @@ export function calculatePackageFromCatalog(pkg, pricingCatalog = {}) {
   const isOneDevice = resolvedDevices === 1
 
   const services = (pkg.services || []).map(srv => {
+    if (srv && (srv.itemKind === 'gaming' || srv.gameId || srv.licenseType || String(srv.planKey || '').startsWith('gaming_'))) {
+      const unitRegular = Number(srv.regularPrice || 0)
+      const unitCost = Number(srv.cost || srv.providerCost || 0)
+      const units = Number(srv.units || 1)
+      return {
+        ...srv,
+        itemKind: 'gaming',
+        units,
+        regularPrice: unitRegular,
+        cost: unitCost,
+        totalRegular: unitRegular * units,
+        totalCost: unitCost * units
+      }
+    }
+
     let rawPlat = (srv.platform || '').trim()
     const planLabel = (srv.planLabel || '').toLowerCase()
 

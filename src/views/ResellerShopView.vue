@@ -671,16 +671,21 @@ const shareShopLink = () => {
             <div 
               v-for="combo in filteredCombos" 
               :key="combo.id"
-              class="bg-slate-900/80 border border-white/[0.08] hover:border-pink-500/40 rounded-3xl p-5 flex flex-col justify-between transition-all group shadow-lg"
+              class="bg-slate-900/80 border border-white/[0.08] hover:border-pink-500/40 rounded-3xl p-5 flex flex-col justify-between transition-all group shadow-lg overflow-hidden"
             >
               <div class="space-y-3">
-                <div class="flex justify-between items-start gap-2">
-                  <span class="text-[9px] font-black uppercase tracking-wider bg-gradient-to-r from-pink-500 to-rose-500 text-white px-2.5 py-0.5 rounded-full">
-                    {{ combo.badge || '🔥 MÁXIMO AHORRO' }}
-                  </span>
-                  <span class="text-[10px] font-mono text-slate-400 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">
-                    {{ combo.services.length }} Plataformas
-                  </span>
+                <div class="relative -mx-5 -mt-5 mb-2 aspect-[16/9] bg-slate-950 border-b border-pink-500/20 overflow-hidden">
+                  <img :src="combo.image || '/flyers/combos/combo-default.jpg'" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none" loading="lazy" />
+                  <img :src="combo.image || '/flyers/combos/combo-default.jpg'" :alt="combo.title" class="relative z-10 w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.03]" loading="lazy" />
+                  <div class="absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-slate-950/90 to-transparent z-10 pointer-events-none"></div>
+                  <div class="absolute top-2.5 left-2.5 right-2.5 z-20 flex justify-between items-start gap-2">
+                    <span class="text-[9px] font-black uppercase tracking-wider bg-gradient-to-r from-pink-500 to-rose-500 text-white px-2.5 py-0.5 rounded-full shadow">
+                      {{ combo.badge || '🔥 MÁXIMO AHORRO' }}
+                    </span>
+                    <span class="text-[10px] font-mono text-slate-200 bg-slate-950/90 px-2 py-0.5 rounded-full border border-slate-700 shadow">
+                      {{ combo.services.length }} Plataformas
+                    </span>
+                  </div>
                 </div>
 
                 <h4 class="text-base font-black text-white group-hover:text-pink-300 transition-colors leading-tight">

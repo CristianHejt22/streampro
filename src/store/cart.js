@@ -282,10 +282,12 @@ export const useCartStore = defineStore('cart', {
           : parseComboDevices(pkg)
         const durationDays = String(resolvedOption?.durationDays || pkg.durationDays || '30')
         const devicesLabel = formatComboDevicesLabel(deviceCount)
-        const allProfiles = effectiveServices.flatMap(s => 
-          Array.from({ length: s.units || 1 }, (_, idx) => ({
-            name: `PERFIL ${idx + 1} - ${s.platform}`
-          }))
+        const allProfiles = effectiveServices.flatMap(s =>
+          s.itemKind === 'gaming'
+            ? [{ name: `JUEGO · ${s.platform} (${s.planLabel || 'Digital'})` }]
+            : Array.from({ length: s.units || 1 }, (_, idx) => ({
+                name: `PERFIL ${idx + 1} - ${s.platform}`
+              }))
         )
         const optionSuffix = resolvedOption ? ` · ${resolvedOption.label}` : ''
         const clientPrice = Number(resolvedOption?.promoPrice ?? pkg.promoPrice ?? 0)

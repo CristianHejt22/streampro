@@ -308,6 +308,12 @@ const selectAdminCategory = (cat) => {
 }
 
 watch(adminTab, (newTab) => {
+  if (newTab === 'packages' && !newPackageForm.value.image) {
+    newPackageForm.value.image = '/flyers/combos/combo-default.jpg'
+  }
+  if (newTab === 'packages' && !adminStore.isGamingCatalogLoaded && typeof adminStore.loadFullGamingCatalog === 'function') {
+    adminStore.loadFullGamingCatalog().catch(() => {})
+  }
   if (adminCategoryFilter.value !== 'all') {
     const currentList = adminCategoryTabs[adminCategoryFilter.value] || []
     if (!currentList.includes(newTab)) {
@@ -5131,6 +5137,11 @@ const packageCalculation = computed(() => {
   let totalRegular = 0
 
   newPackageForm.value.selectedServices.forEach(s => {
+    if (s && (s.itemKind === 'gaming' || s.gameId)) {
+      totalCost += Number(s.cost || s.providerCost || 0)
+      totalRegular += Number(s.regularPrice || 0)
+      return
+    }
     const platData = adminStore.pricingCatalog[s.platform]
     const plan = platData?.plans?.[s.planKey]
     if (plan) {
@@ -5312,6 +5323,71 @@ const quickGenerateOptionsAllMissingCombos = () => {
   )
 }
 
+const packageGameSearchNew = ref('')
+const packageGameSearchEdit = ref('')
+
+const ensureGamingForPackageBuilder = () => {
+  if (!adminStore.isGamingCatalogLoaded && typeof adminStore.loadFullGamingCatalog === 'function') {
+    adminStore.loadFullGamingCatalog().catch(() => {})
+  }
+}
+
+const getMatchingGamesForComboSearch = (q) => {
+  const list = adminStore.processedGamingProducts || []
+  const query = String(q || '').trim()
+  if (!query) {
+    return list.filter(g => g.isBlackFriday || Number(g.offerPct || 0) > 0).slice(0, 8)
+  }
+  return list.filter(g => smartSearchGamingMatch(g, query)).slice(0, 10)
+}
+
+const matchingGamesForNewCombo = computed(() => getMatchingGamesForComboSearch(packageGameSearchNew.value))
+const matchingGamesForEditCombo = computed(() => getMatchingGamesForComboSearch(packageGameSearchEdit.value))
+
+const addGameTitleToPackageForm = (game, licenseType = 'primary', target = 'new') => {
+  if (!game) return
+  const isPrimary = licenseType === 'primary'
+  const regularPrice = Number(isPrimary ? (game.effectivePrimaryPrice || game.baseCostPrimary || 0) : (game.effectiveSecondaryPrice || game.baseCostSecondary || 0))
+  const cost = Number(isPrimary
+    ? (game.actualPurchaseCostPrimary || game.minCostPrimary || game.baseCostPrimary || Math.round(regularPrice * 0.7))
+    : (game.actualPurchaseCostSecondary || game.minCostSecondary || game.baseCostSecondary || Math.round(regularPrice * 0.7))
+  )
+  const item = {
+    itemKind: 'gaming',
+    gameId: game.id,
+    licenseType,
+    platform: game.title,
+    planKey: isPrimary ? 'gaming_primary' : 'gaming_secondary',
+    planLabel: `${game.platform || 'PS5/PS4'} · ${isPrimary ? 'Primaria' : 'Secundaria'}`,
+    units: 1,
+    regularPrice,
+    cost,
+    image: game.image || ''
+  }
+
+  if (target === 'edit') {
+    if (!Array.isArray(editingPackageForm.value.services)) editingPackageForm.value.services = []
+    editingPackageForm.value.services.push(item)
+    const nextOrig = editingPackageForm.value.services.reduce((acc, s) => acc + Number(s.regularPrice || 0), 0)
+    const nextCost = editingPackageForm.value.services.reduce((acc, s) => acc + Number(s.cost || 0), 0)
+    editingPackageForm.value.originalPrice = nextOrig
+    editingPackageForm.value.providerCost = nextCost
+    if (!editingPackageForm.value.image && game.image) {
+      editingPackageForm.value.image = game.image
+    }
+    toast.add(`🎮 "${game.title}" (${isPrimary ? 'Primaria' : 'Secundaria'}) agregado al combo`, 'success')
+  } else {
+    newPackageForm.value.selectedServices.push(item)
+    if (newPackageForm.value.category === 'streaming') {
+      newPackageForm.value.category = 'gaming'
+    }
+    if (!newPackageForm.value.title.trim()) {
+      newPackageForm.value.title = `Combo Gamer: ${game.title}`
+    }
+    toast.add(`🎮 "${game.title}" (${isPrimary ? 'Primaria' : 'Secundaria'}) agregado al combo`, 'success')
+  }
+}
+
 const submitCreatePackage = () => {
   if (!newPackageForm.value.title.trim()) {
     toast.add('Ingresa un título para el paquete o combo', 'error')
@@ -5319,6 +5395,20 @@ const submitCreatePackage = () => {
   }
 
   const servicesFormatted = newPackageForm.value.selectedServices.map(s => {
+    if (s && (s.itemKind === 'gaming' || s.gameId)) {
+      return {
+        itemKind: 'gaming',
+        gameId: s.gameId || '',
+        licenseType: s.licenseType || 'primary',
+        platform: s.platform,
+        planKey: s.planKey || 'gaming_primary',
+        planLabel: s.planLabel || 'Primaria Digital',
+        units: Number(s.units || 1),
+        regularPrice: Number(s.regularPrice || 0),
+        cost: Number(s.cost || 0),
+        ...(s.image ? { image: s.image } : {})
+      }
+    }
     const platData = adminStore.pricingCatalog[s.platform]
     const plan = platData?.plans?.[s.planKey]
     const ref = COMBO_STREAMING_REFERENCE[s.platform]
@@ -5352,7 +5442,7 @@ const submitCreatePackage = () => {
     durationDays: newPackageForm.value.durationDays || '30',
     devices: String(newPackageForm.value.devices || '1'),
     isManualDevices: true,
-    image: newPackageForm.value.image.trim(),
+    image: (newPackageForm.value.image || '').trim() || '/flyers/combos/combo-default.jpg',
     services: servicesFormatted,
     options: normalizedOptions,
     providerCost: packageCalculation.value.totalCost,
@@ -5369,6 +5459,7 @@ const submitCreatePackage = () => {
   if (res.success) {
     toast.add(`¡Paquete oficial "${res.package.title}" publicado con éxito!`, 'success')
     newPackageOptions.value = []
+    packageGameSearchNew.value = ''
     newPackageForm.value = {
       title: '',
       category: 'streaming',
@@ -5376,7 +5467,7 @@ const submitCreatePackage = () => {
       badge: '🔥 25% OFF',
       durationDays: '30',
       devices: '1',
-      image: '',
+      image: '/flyers/combos/combo-default.jpg',
       selectedServices: [
         { platform: 'Netflix', planKey: '1_perfil', units: 1 },
         { platform: 'Spotify', planKey: '1_perfil', units: 1 }
@@ -10235,6 +10326,7 @@ const deletePackageItem = (pkgId) => {
               class="w-full bg-slate-900 border border-slate-800 focus:border-purple-400 rounded-xl p-3 text-white outline-none text-sm font-semibold cursor-pointer"
             >
               <option value="streaming">🎬 Streaming &amp; Cine</option>
+              <option value="gaming">🎮 Juegos Digitales / Combos por Títulos</option>
               <option value="internet">🌐 Internet Ilimitado</option>
               <option value="panel">📺 Panel Revendedor</option>
             </select>
@@ -10303,17 +10395,18 @@ const deletePackageItem = (pkgId) => {
 
           <div class="flex flex-col sm:flex-row items-center gap-3">
             <div 
-              v-if="newPackageForm.image" 
-              class="w-20 h-24 rounded-xl bg-black border border-white/20 overflow-hidden relative group shrink-0"
+              class="w-40 aspect-[16/9] rounded-xl bg-slate-950 border border-white/20 overflow-hidden relative group shrink-0"
             >
-              <img :src="newPackageForm.image" class="w-full h-full object-cover">
+              <img :src="newPackageForm.image || '/flyers/combos/combo-default.jpg'" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-sm opacity-30 scale-110">
+              <img :src="newPackageForm.image || '/flyers/combos/combo-default.jpg'" class="relative z-10 w-full h-full object-contain">
               <button
+                v-if="newPackageForm.image"
                 type="button"
-                @click="newPackageForm.image = ''"
-                class="absolute inset-0 bg-black/70 text-white font-bold text-xs opacity-0 group-hover:opacity-100 flex items-center justify-center transition"
-                title="Quitar imagen"
+                @click="newPackageForm.image = '/flyers/combos/combo-default.jpg'"
+                class="absolute inset-0 z-20 bg-black/70 text-white font-bold text-xs opacity-0 group-hover:opacity-100 flex items-center justify-center transition cursor-pointer"
+                title="Restaurar banner por defecto"
               >
-                ✕ Quitar
+                ↺ Por Defecto
               </button>
             </div>
             <div class="flex-1 w-full space-y-2">
@@ -10381,44 +10474,62 @@ const deletePackageItem = (pkgId) => {
                 #{{ sIdx + 1 }}
               </div>
 
-              <!-- Selector de Plataforma -->
-              <div class="flex-1 min-w-[140px]">
-                <label class="text-[10px] text-slate-400 uppercase block mb-0.5">Plataforma</label>
-                <select 
-                  v-model="srv.platform" 
-                  @change="srv.planKey = Object.keys(adminStore.pricingCatalog[srv.platform]?.plans || {})[0] || '1_perfil'"
-                  class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white outline-none font-semibold cursor-pointer"
-                >
-                  <option v-for="(cat, pKey) in adminStore.pricingCatalog" :key="pKey" :value="pKey">
-                    {{ pKey }} ({{ cat.name }})
-                  </option>
-                </select>
-              </div>
-
-              <!-- Selector de Plan de la Plataforma -->
-              <div class="flex-1 min-w-[180px]">
-                <label class="text-[10px] text-slate-400 uppercase block mb-0.5">Plan / Modalidad</label>
-                <select 
-                  v-model="srv.planKey" 
-                  class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white outline-none font-semibold cursor-pointer"
-                >
-                  <option 
-                    v-for="(pl, planKey) in adminStore.pricingCatalog[srv.platform]?.plans" 
-                    :key="planKey" 
-                    :value="planKey"
+              <!-- Selector de Plataforma / Título -->
+              <template v-if="srv.itemKind === 'gaming' || srv.gameId">
+                <div class="flex-1 min-w-[200px] flex items-center gap-2.5">
+                  <img v-if="srv.image" :src="srv.image" alt="" class="w-9 h-11 object-cover rounded-lg border border-indigo-500/40 shrink-0">
+                  <div class="min-w-0">
+                    <span class="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">🎮 Juego por Título</span>
+                    <strong class="text-xs text-white block truncate mt-0.5">{{ srv.platform }}</strong>
+                    <span class="text-[10px] font-mono text-amber-300">{{ srv.planLabel }}</span>
+                  </div>
+                </div>
+                <div class="text-right shrink-0 px-2">
+                  <span class="text-[10px] text-slate-400 block">Costo / Sugerido:</span>
+                  <span class="text-xs font-mono font-bold text-white">
+                    ${{ Number(srv.cost || 0).toLocaleString() }} / ${{ Number(srv.regularPrice || 0).toLocaleString() }}
+                  </span>
+                </div>
+              </template>
+              <template v-else>
+                <div class="flex-1 min-w-[140px]">
+                  <label class="text-[10px] text-slate-400 uppercase block mb-0.5">Plataforma</label>
+                  <select 
+                    v-model="srv.platform" 
+                    @change="srv.planKey = Object.keys(adminStore.pricingCatalog[srv.platform]?.plans || {})[0] || '1_perfil'"
+                    class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white outline-none font-semibold cursor-pointer"
                   >
-                    {{ pl.label }} - Costo: ${{ pl.providerCost }} / Venta: ${{ pl.clientPrice }}
-                  </option>
-                </select>
-              </div>
+                    <option v-for="(cat, pKey) in adminStore.pricingCatalog" :key="pKey" :value="pKey">
+                      {{ pKey }} ({{ cat.name }})
+                    </option>
+                  </select>
+                </div>
 
-              <!-- Costo y Precio del ítem -->
-              <div class="text-right shrink-0 px-2">
-                <span class="text-[10px] text-slate-400 block">Sugerido:</span>
-                <span class="text-xs font-mono font-bold text-white">
-                  ${{ (adminStore.pricingCatalog[srv.platform]?.plans[srv.planKey]?.clientPrice || 0).toLocaleString() }}
-                </span>
-              </div>
+                <!-- Selector de Plan de la Plataforma -->
+                <div class="flex-1 min-w-[180px]">
+                  <label class="text-[10px] text-slate-400 uppercase block mb-0.5">Plan / Modalidad</label>
+                  <select 
+                    v-model="srv.planKey" 
+                    class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white outline-none font-semibold cursor-pointer"
+                  >
+                    <option 
+                      v-for="(pl, planKey) in adminStore.pricingCatalog[srv.platform]?.plans" 
+                      :key="planKey" 
+                      :value="planKey"
+                    >
+                      {{ pl.label }} - Costo: ${{ pl.providerCost }} / Venta: ${{ pl.clientPrice }}
+                    </option>
+                  </select>
+                </div>
+
+                <!-- Costo y Precio del ítem -->
+                <div class="text-right shrink-0 px-2">
+                  <span class="text-[10px] text-slate-400 block">Sugerido:</span>
+                  <span class="text-xs font-mono font-bold text-white">
+                    ${{ (adminStore.pricingCatalog[srv.platform]?.plans[srv.planKey]?.clientPrice || 0).toLocaleString() }}
+                  </span>
+                </div>
+              </template>
 
               <!-- Botón Eliminar si hay más de 1 servicio -->
               <button 
@@ -10430,6 +10541,52 @@ const deletePackageItem = (pkgId) => {
               >
                 ✕
               </button>
+            </div>
+          </div>
+
+          <!-- BUSCADOR PARA ARMAR COMBOS POR TÍTULOS DE JUEGOS -->
+          <div class="bg-indigo-950/25 border border-indigo-500/30 rounded-xl p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-black text-indigo-300 uppercase">🎮 Agregar Títulos de Juegos al Combo (Por Título / Black Friday)</span>
+              <span class="text-[10px] font-mono text-slate-400">{{ (adminStore.processedGamingProducts || []).length }} títulos</span>
+            </div>
+            <input
+              v-model="packageGameSearchNew"
+              @focus="ensureGamingForPackageBuilder"
+              type="text"
+              placeholder="Buscar título de PS5/PS4/PS3 para sumar al combo (ej: GTA V, FC 26, God of War)..."
+              class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-indigo-400"
+            >
+            <div v-if="matchingGamesForNewCombo.length > 0" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto custom-scrollbar pr-1">
+              <div
+                v-for="g in matchingGamesForNewCombo"
+                :key="'new-pkg-game-' + g.id"
+                class="flex items-center justify-between gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800 text-[11px]"
+              >
+                <div class="flex items-center gap-2 min-w-0">
+                  <img v-if="g.image" :src="g.image" alt="" class="w-7 h-9 object-cover rounded shrink-0">
+                  <div class="min-w-0">
+                    <span class="font-bold text-white block truncate">{{ g.title }}</span>
+                    <span class="text-[9px] text-slate-400 font-mono">{{ g.platform }}</span>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    @click="addGameTitleToPackageForm(g, 'primary', 'new')"
+                    class="px-2 py-1 rounded bg-amber-400/20 hover:bg-amber-400 text-amber-200 hover:text-slate-950 font-black text-[9px] border border-amber-400/30 cursor-pointer"
+                  >
+                    + Prim ${{ Number(g.effectivePrimaryPrice || 0).toLocaleString('es-AR') }}
+                  </button>
+                  <button
+                    type="button"
+                    @click="addGameTitleToPackageForm(g, 'secondary', 'new')"
+                    class="px-2 py-1 rounded bg-indigo-500/20 hover:bg-indigo-500 text-indigo-200 hover:text-white font-black text-[9px] border border-indigo-400/30 cursor-pointer"
+                  >
+                    + Sec ${{ Number(g.effectiveSecondaryPrice || 0).toLocaleString('es-AR') }}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -10634,6 +10791,13 @@ const deletePackageItem = (pkgId) => {
             </button>
             <button
               type="button"
+              @click="packageCategoryFilter = 'gaming'"
+              :class="['px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer', packageCategoryFilter === 'gaming' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800']"
+            >
+              🎮 Juegos ({{ adminStore.packages.filter(p => p.category === 'gaming').length }})
+            </button>
+            <button
+              type="button"
               @click="packageCategoryFilter = 'internet'"
               :class="['px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer', packageCategoryFilter === 'internet' ? 'bg-cyan-600 text-white shadow' : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800']"
             >
@@ -10679,11 +10843,12 @@ const deletePackageItem = (pkgId) => {
               pkg.active ? 'bg-[#020617] border-purple-500/30 shadow-lg' : 'bg-slate-950/60 border-slate-800 opacity-60'
             ]"
           >
-            <!-- Cabecera de Flyer si tiene imagen asignada -->
-            <div v-if="pkg.image" class="w-full h-36 bg-black relative border-b border-white/10 group">
-              <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" :alt="pkg.title" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
-              <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent"></div>
-              <div class="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+            <!-- Cabecera de Banner Ajustado Visible por Defecto en Combos -->
+            <div class="w-full aspect-[16/9] bg-slate-950 relative border-b border-white/10 group overflow-hidden">
+              <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-md opacity-30 scale-110 pointer-events-none">
+              <img :src="pkg.image || '/flyers/combos/combo-default.jpg'" :alt="pkg.title" class="relative z-10 w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-300">
+              <div class="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/85 to-transparent z-10 pointer-events-none"></div>
+              <div class="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5">
                 <span class="text-[10px] font-black uppercase tracking-wider bg-purple-600/90 backdrop-blur-md text-white border border-purple-400/40 px-2.5 py-0.5 rounded-full shadow">
                   {{ pkg.badge }}
                 </span>
@@ -10691,7 +10856,7 @@ const deletePackageItem = (pkgId) => {
                   SKU: {{ pkg.sku || pkg.id }}
                 </span>
               </div>
-              <div class="absolute bottom-2 left-2.5 flex items-center gap-1.5 text-[9px] font-mono">
+              <div class="absolute bottom-2 left-2.5 z-20 flex items-center gap-1.5 text-[9px] font-mono">
                 <span class="bg-black/80 backdrop-blur-md text-amber-300 px-2 py-0.5 rounded border border-amber-500/30">
                   ⏱️ {{ pkg.durationDays || 30 }} Días
                 </span>
@@ -10703,19 +10868,6 @@ const deletePackageItem = (pkgId) => {
 
             <div class="p-5 space-y-3 flex-1 flex flex-col justify-between">
               <div class="space-y-3">
-                <div v-if="!pkg.image" class="flex justify-between items-start gap-2">
-                  <span class="text-[10px] font-black uppercase tracking-wider bg-purple-500/20 text-purple-300 border border-purple-500/30 px-2.5 py-0.5 rounded-full">
-                    {{ pkg.badge }}
-                  </span>
-                  <div class="flex items-center gap-1 text-[9px] font-mono">
-                    <span class="bg-slate-900 text-amber-300 px-2 py-0.5 rounded border border-slate-800">
-                      ⏱️ {{ pkg.durationDays || 30 }}d
-                    </span>
-                    <span class="bg-slate-900 text-cyan-300 px-2.5 py-0.5 rounded border border-slate-800 font-bold font-mono">
-                      📱 {{ formatDevicesBadge(pkg) }}
-                    </span>
-                  </div>
-                </div>
 
                 <div>
                   <h4 class="font-bold text-white text-base leading-snug">{{ pkg.title }}</h4>
@@ -17021,6 +17173,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
                 class="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white font-bold outline-none focus:border-purple-400 cursor-pointer"
               >
                 <option value="streaming">🎬 Streaming &amp; Cine</option>
+                <option value="gaming">🎮 Juegos Digitales / Combos por Títulos</option>
                 <option value="internet">🌐 Internet Ilimitado</option>
                 <option value="panel">📺 Panel Revendedor</option>
               </select>
@@ -17272,6 +17425,35 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
                 step="50" 
                 class="w-full bg-slate-950 border border-slate-800 rounded-xl p-2 text-xs text-slate-400 font-mono outline-none"
               >
+            </div>
+          </div>
+
+          <!-- Agregar Títulos de Juegos al Combo (Edición) -->
+          <div class="bg-indigo-950/25 border border-indigo-500/30 rounded-2xl p-3 space-y-2">
+            <span class="text-[11px] font-black text-indigo-300 uppercase block">🎮 Agregar Juego por Título al Combo</span>
+            <input
+              v-model="packageGameSearchEdit"
+              @focus="ensureGamingForPackageBuilder"
+              type="text"
+              placeholder="Buscar título PS5/PS4/PS3 para sumar al combo..."
+              class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white outline-none focus:border-indigo-400"
+            >
+            <div v-if="matchingGamesForEditCombo.length > 0" class="space-y-1 max-h-36 overflow-y-auto custom-scrollbar pr-1">
+              <div
+                v-for="g in matchingGamesForEditCombo"
+                :key="'edit-pkg-game-' + g.id"
+                class="flex items-center justify-between gap-2 bg-slate-950 p-1.5 rounded-lg border border-slate-800 text-[10px]"
+              >
+                <span class="font-bold text-white truncate">{{ g.title }} ({{ g.platform }})</span>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button type="button" @click="addGameTitleToPackageForm(g, 'primary', 'edit')" class="px-2 py-0.5 rounded bg-amber-400/20 hover:bg-amber-400 text-amber-200 hover:text-slate-950 font-black cursor-pointer">
+                    + Prim ${{ Number(g.effectivePrimaryPrice || 0).toLocaleString('es-AR') }}
+                  </button>
+                  <button type="button" @click="addGameTitleToPackageForm(g, 'secondary', 'edit')" class="px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500 text-indigo-200 hover:text-white font-black cursor-pointer">
+                    + Sec ${{ Number(g.effectiveSecondaryPrice || 0).toLocaleString('es-AR') }}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
