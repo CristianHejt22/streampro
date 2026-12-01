@@ -123,6 +123,23 @@ const DEFAULT_MARKETING_CAMPAIGN = {
   stackingPolicy: 'best_discount',
   maxCombinedDiscountPct: 35,
   ambassadorTermsVersion: '2026.1',
+  // Cinta promocional animada superior (px-bf-cinta) editable desde Admin
+  tickerEnabled: true,
+  tickerText: '🔥 BLACK FRIDAY HASTA 60% OFF | CUPÓN BLACKPRO | JUEGOS PS5/PS4 | STREAMING 4K | ENTREGA 60-90 MIN | GARANTÍA TOTAL | STREAMEPRO OFICIAL',
+  tickerSpeed: 26,
+  tickerTooltip: '🔥 ¡Hacé clic para ver el catálogo, combos y cupón BLACKPRO con hasta 60% OFF!',
+  tickerTarget: 'popup', // 'popup' | 'combos' | 'gaming' | 'streaming' | 'sorteos' | 'physical' | 'custom_url'
+  tickerCustomUrl: '',
+  // Banner Hero & Popup Promocional en Portada
+  heroPromoEnabled: true,
+  heroPromoBadge: 'SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO',
+  heroPromoTitle: 'Ahorro Extremo en Juegos PS5/PS4 y Streaming 4K',
+  heroPromoSubtitle: 'Disfrutá del cupón exclusivo con licencias 100% oficiales, entrega express 60-90 min y garantía total de reposición.',
+  promoCouponCode: 'BLACKPRO',
+  promoCouponBadge: 'Hasta 60% OFF',
+  promoPopupTitle: '¡Aprovechá Precios de Black Friday en StreamePro!',
+  promoPopupDescription: 'Activá tus títulos favoritos de PS5 y PS4, Combos Streaming 4K y saldo digital con garantía oficial y entrega express en 60-90 minutos.',
+  promoPopupCtaLabel: 'Ver Catálogo Black Friday',
   updatedAt: ''
 }
 
@@ -5107,7 +5124,7 @@ export const useAdminStore = defineStore('admin', {
       }
     },
 
-    createPackage({ title, category = 'streaming', description, badge, durationDays = '30', devices = '1', services = [], logos = [], image = '', promoPrice, originalPrice, providerCost, platformProfit, resellerCost, resellerProfit, discountPercent, createdBy = 'provider', resellerId = 'ALL' }) {
+    createPackage({ title, category = 'streaming', description, badge, durationDays = '30', devices = '1', services = [], logos = [], image = '', promoPrice, originalPrice, providerCost, platformProfit, resellerCost, resellerProfit, discountPercent, options = [], createdBy = 'provider', resellerId = 'ALL' }) {
       const origPrice = Number(originalPrice) || services.reduce((sum, s) => sum + (Number(s.regularPrice) || 0), 0)
       const costTotal = providerCost !== undefined ? Number(providerCost) : services.reduce((sum, s) => sum + (Number(s.cost) || 0), 0)
       
@@ -5144,6 +5161,7 @@ export const useAdminStore = defineStore('admin', {
           regularPrice: Number(s.regularPrice || 0),
           cost: Number(s.cost || 0)
         })),
+        options: Array.isArray(options) ? JSON.parse(JSON.stringify(options)) : [],
         logos: Array.isArray(logos) ? logos : [],
         image: image || '',
         originalPrice: origPrice,
@@ -5253,7 +5271,8 @@ export const useAdminStore = defineStore('admin', {
             return {
               ...f,
               image: existing.image || f.image,
-              active: existing.active !== undefined ? existing.active : f.active
+              active: existing.active !== undefined ? existing.active : f.active,
+              ...(Array.isArray(existing.options) && existing.options.length > 0 ? { options: existing.options } : {})
             }
           }
           return f

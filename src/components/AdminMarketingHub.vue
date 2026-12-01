@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, defineAsyncComponent } from 'vue'
+import { ref, computed, watch, defineAsyncComponent } from 'vue'
 import { useAdminStore } from '../store/admin'
 import { useToastStore } from '../store/toast'
 import {
@@ -9,12 +9,27 @@ import {
   maskPhonePublic
 } from '../utils/marketing'
 
+const props = defineProps({
+  initialSubTab: {
+    type: String,
+    default: ''
+  }
+})
 const emit = defineEmits(['openPlaque', 'openFlyer'])
 const adminStore = useAdminStore()
 const toast = useToastStore()
 
-const subTab = ref('discount_users') // 'campaign' | 'discount_users' | 'giveaways' | 'coupons' | 'analytics' | 'reels_studio' | 'seo_tools' | 'partners'
+const subTab = ref(props.initialSubTab || 'discount_users') // 'campaign' | 'discount_users' | 'giveaways' | 'coupons' | 'analytics' | 'reels_studio' | 'seo_tools' | 'partners'
 const hubCategory = ref('all') // 'all' | 'discounts' | 'giveaways' | 'content' | 'growth'
+watch(
+  () => props.initialSubTab,
+  (val) => {
+    if (val) {
+      hubCategory.value = 'all'
+      subTab.value = val
+    }
+  }
+)
 const ReelsStoryStudioModal = defineAsyncComponent(() => import('./ReelsStoryStudioModal.vue'))
 const LiveGiveawayDrawModal = defineAsyncComponent(() => import('./LiveGiveawayDrawModal.vue'))
 
@@ -37,19 +52,123 @@ const openAdminReelsStudio = (payload = null) => {
 // ==========================================
 // 1. CAMPAÑA GLOBAL & REDES SOCIALES
 // ==========================================
-const campaignForm = ref({
-  bannerEnabled: adminStore.marketingCampaign?.bannerEnabled !== false,
-  bannerBadge: adminStore.marketingCampaign?.bannerBadge || 'PROMOS & SORTEOS',
-  bannerText: adminStore.marketingCampaign?.bannerText || 'Participa en sorteos oficiales o comparte códigos con porcentajes ajustados',
-  bannerCtaLabel: adminStore.marketingCampaign?.bannerCtaLabel || 'Ver Sorteos',
-  bannerCtaTarget: adminStore.marketingCampaign?.bannerCtaTarget || 'giveaways',
-  highlightedCode: adminStore.marketingCampaign?.highlightedCode || 'BIENVENIDO10',
-  maxCombinedDiscountPct: Number(adminStore.marketingCampaign?.maxCombinedDiscountPct ?? 35)
+const buildCampaignFormState = (c = {}) => ({
+  bannerEnabled: c?.bannerEnabled !== false,
+  bannerBadge: c?.bannerBadge || 'PROMOS & SORTEOS',
+  bannerText: c?.bannerText || 'Participa en sorteos oficiales o comparte códigos con porcentajes ajustados',
+  bannerCtaLabel: c?.bannerCtaLabel || 'Ver Sorteos',
+  bannerCtaTarget: c?.bannerCtaTarget || 'giveaways',
+  highlightedCode: c?.highlightedCode || 'BIENVENIDO10',
+  maxCombinedDiscountPct: Number(c?.maxCombinedDiscountPct ?? 35),
+  // Cinta Superior Animada (px-bf-cinta)
+  tickerEnabled: c?.tickerEnabled !== false,
+  tickerText: c?.tickerText || '🔥 BLACK FRIDAY HASTA 60% OFF | CUPÓN BLACKPRO | JUEGOS PS5/PS4 | STREAMING 4K | ENTREGA 60-90 MIN | GARANTÍA TOTAL | STREAMEPRO OFICIAL',
+  tickerSpeed: Number(c?.tickerSpeed ?? 26),
+  tickerTooltip: c?.tickerTooltip || '🔥 ¡Hacé clic para ver el catálogo, combos y cupón BLACKPRO con hasta 60% OFF!',
+  tickerTarget: c?.tickerTarget || 'popup',
+  tickerCustomUrl: c?.tickerCustomUrl || '',
+  // Hero Banner & Popup Promocional
+  heroPromoEnabled: c?.heroPromoEnabled !== false,
+  heroPromoBadge: c?.heroPromoBadge || 'SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO',
+  heroPromoTitle: c?.heroPromoTitle || 'Ahorro Extremo en Juegos PS5/PS4 y Streaming 4K',
+  heroPromoSubtitle: c?.heroPromoSubtitle || 'Disfrutá del cupón exclusivo con licencias 100% oficiales, entrega express 60-90 min y garantía total de reposición.',
+  promoCouponCode: c?.promoCouponCode || 'BLACKPRO',
+  promoCouponBadge: c?.promoCouponBadge || 'Hasta 60% OFF',
+  promoPopupTitle: c?.promoPopupTitle || '¡Aprovechá Precios de Black Friday en StreamePro!',
+  promoPopupDescription: c?.promoPopupDescription || 'Activá tus títulos favoritos de PS5 y PS4, Combos Streaming 4K y saldo digital con garantía oficial y entrega express en 60-90 minutos.',
+  promoPopupCtaLabel: c?.promoPopupCtaLabel || 'Ver Catálogo Black Friday'
 })
 
+const campaignForm = ref(buildCampaignFormState(adminStore.marketingCampaign || {}))
+const campaignFormDirty = ref(false)
+const newTickerPhrase = ref('')
+
+watch(
+  () => adminStore.marketingCampaign,
+  (val) => {
+    if (val && !campaignFormDirty.value) {
+      campaignForm.value = buildCampaignFormState(val)
+    }
+  },
+  { deep: true }
+)
+
+const previewTickerPhrases = computed(() => {
+  const raw = String(campaignForm.value.tickerText || '')
+  const list = raw
+    .split(/\s*(?:\||•|\n)\s*/g)
+    .map(s => s.trim())
+    .filter(Boolean)
+  return list.length > 0 ? list : ['🔥 STREAMEPRO OFICIAL']
+})
+
+const addTickerPhraseItem = () => {
+  const txt = newTickerPhrase.value.trim()
+  if (!txt) return
+  campaignFormDirty.value = true
+  const current = previewTickerPhrases.value.slice()
+  current.push(txt)
+  campaignForm.value.tickerText = current.join(' | ')
+  newTickerPhrase.value = ''
+}
+
+const removeTickerPhraseAt = (idx) => {
+  campaignFormDirty.value = true
+  const current = previewTickerPhrases.value.slice()
+  if (current.length <= 1) {
+    toast.add('Dejá al menos 1 frase en la cinta', 'warning')
+    return
+  }
+  current.splice(idx, 1)
+  campaignForm.value.tickerText = current.join(' | ')
+}
+
+const applyPromoPreset = (preset) => {
+  campaignFormDirty.value = true
+  if (preset === 'blackfriday') {
+    campaignForm.value.tickerEnabled = true
+    campaignForm.value.tickerText = '🔥 BLACK FRIDAY HASTA 60% OFF | CUPÓN BLACKPRO | JUEGOS PS5/PS4 | STREAMING 4K | ENTREGA 60-90 MIN | GARANTÍA TOTAL | STREAMEPRO OFICIAL'
+    campaignForm.value.tickerTooltip = '🔥 ¡Hacé clic para ver el catálogo, combos y cupón BLACKPRO con hasta 60% OFF!'
+    campaignForm.value.tickerTarget = 'popup'
+    campaignForm.value.heroPromoBadge = 'SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO'
+    campaignForm.value.heroPromoTitle = 'Ahorro Extremo en Juegos PS5/PS4 y Streaming 4K'
+    campaignForm.value.promoCouponCode = 'BLACKPRO'
+    campaignForm.value.promoCouponBadge = 'Hasta 60% OFF'
+    campaignForm.value.promoPopupTitle = '¡Aprovechá Precios de Black Friday en StreamePro!'
+    campaignForm.value.promoPopupCtaLabel = 'Ver Catálogo Black Friday'
+  } else if (preset === 'combos') {
+    campaignForm.value.tickerEnabled = true
+    campaignForm.value.tickerText = '🎁 SUPER COMBOS 2026 HASTA 45% OFF | ARMÁ TU COMBO A MEDIDA | NETFLIX + DISNEY+ + MAX | ENTREGA INMEDIATA | GARANTÍA OFICIAL'
+    campaignForm.value.tickerTooltip = '🎁 ¡Hacé clic para ver todos los Combos y armar tu paquete a medida!'
+    campaignForm.value.tickerTarget = 'combos'
+    campaignForm.value.heroPromoBadge = '🎁 ESPECIAL COMBOS & PACKS 4K · HASTA 45% OFF'
+    campaignForm.value.heroPromoTitle = 'Combiná Plataformas 4K con Ahorro Automático'
+    campaignForm.value.promoCouponCode = 'COMBOSPRO'
+    campaignForm.value.promoCouponBadge = 'Hasta 45% OFF'
+    campaignForm.value.promoPopupTitle = '¡Super Combos 4K & Gaming en StreamePro!'
+    campaignForm.value.promoPopupCtaLabel = 'Ver Combos en Oferta'
+  } else if (preset === 'flash') {
+    campaignForm.value.tickerEnabled = true
+    campaignForm.value.tickerText = '⚡ OFERTA RELÁMPAGO 48HS | CUPÓN BIENVENIDO10 EN TIENDA | JUEGOS PS5 DESDE HOY | STREAMING 10-15 MIN | STREAMEPRO'
+    campaignForm.value.tickerTooltip = '⚡ ¡Aprovechá la Promo Flash antes de que termine!'
+    campaignForm.value.tickerTarget = 'popup'
+    campaignForm.value.heroPromoBadge = '⚡ PROMO FLASH 48 HORAS · STOCK LIMITADO'
+    campaignForm.value.heroPromoTitle = 'Descuentos Flash en Juegos, Streaming y Combos'
+    campaignForm.value.promoCouponCode = 'BIENVENIDO10'
+    campaignForm.value.promoCouponBadge = '10% OFF Extra'
+    campaignForm.value.promoPopupTitle = '⚡ ¡Oferta Relámpago Activa en StreamePro!'
+    campaignForm.value.promoPopupCtaLabel = 'Explorar Ofertas Flash'
+  }
+  toast.add('Plantilla aplicada. Guardá para publicar en la tienda.', 'info')
+}
+
 const saveCampaignBanner = () => {
-  adminStore.saveMarketingCampaign({ ...campaignForm.value })
-  toast.add('📣 Campaña y reglas de tope guardadas y sincronizadas', 'success')
+  campaignFormDirty.value = false
+  adminStore.saveMarketingCampaign({
+    ...campaignForm.value,
+    tickerSpeed: Math.min(60, Math.max(8, Number(campaignForm.value.tickerSpeed) || 26))
+  })
+  toast.add('📣 Texto de promoción, cinta superior y campaña guardados y sincronizados', 'success')
 }
 
 const socialBuilder = ref({
@@ -961,7 +1080,7 @@ const clearClicksHistory = () => {
           @click="subTab = 'campaign'"
           :class="['px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5', subTab === 'campaign' ? 'bg-sky-400 text-slate-950 shadow' : 'bg-slate-950 text-slate-300 border border-slate-800 hover:bg-slate-800']"
         >
-          <span>📢 Banner Tienda &amp; Copys Redes</span>
+          <span>📢 Texto de Promoción &amp; Cinta</span>
         </button>
         <button
           v-if="hubCategory === 'all' || hubCategory === 'content'"
@@ -1396,7 +1515,200 @@ const clearClicksHistory = () => {
     <!-- ============================================================== -->
     <!-- SUB-TAB 3: BANNER TIENDA & COPYS MULTICANAL + PLACAS           -->
     <!-- ============================================================== -->
-    <div v-else-if="subTab === 'campaign'" class="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
+    <div v-else-if="subTab === 'campaign'" class="space-y-6 text-xs">
+      <!-- Panel Editor Completo: Texto de Promoción, Cinta Superior (px-bf-cinta) & Hero/Popup -->
+      <div class="bg-[#020617] border border-amber-400/40 rounded-3xl p-5 sm:p-6 space-y-5 shadow-2xl">
+        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 border-b border-slate-800 pb-4">
+          <div>
+            <h3 class="text-base sm:text-lg font-black text-white flex items-center gap-2">
+              <span>🎞️</span>
+              <span>Panel Texto de Promoción · Cinta Superior (<code class="text-amber-300 font-mono text-xs">px-bf-cinta</code>) &amp; Portada</span>
+            </h3>
+            <p class="text-[11px] text-slate-400 mt-0.5">Edita las frases animadas de la barra superior, velocidad, acción al hacer clic, banner hero y popup promocional en tiempo real.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" @click="applyPromoPreset('blackfriday')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 font-bold text-[10px] cursor-pointer">
+              🔥 Black Friday
+            </button>
+            <button type="button" @click="applyPromoPreset('combos')" class="px-2.5 py-1.5 rounded-lg bg-pink-500/15 hover:bg-pink-500/30 text-pink-300 border border-pink-500/30 font-bold text-[10px] cursor-pointer">
+              🎁 Modo Combos
+            </button>
+            <button type="button" @click="applyPromoPreset('flash')" class="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 font-bold text-[10px] cursor-pointer">
+              ⚡ Promo Flash
+            </button>
+          </div>
+        </div>
+
+        <!-- Vista Previa En Vivo de la Cinta px-bf-cinta -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-400">
+            <span>👁️ Vista previa en vivo (<code class="text-amber-300">px-bf-cinta px-bf-viva px-bf-lista</code>)</span>
+            <span :class="campaignForm.tickerEnabled ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'">
+              {{ campaignForm.tickerEnabled ? `● VISIBLE (${campaignForm.tickerSpeed}s)` : '○ OCULTA' }}
+            </span>
+          </div>
+          <div
+            v-if="campaignForm.tickerEnabled"
+            class="px-bf-cinta px-bf-viva px-bf-lista cursor-pointer select-none group rounded-xl overflow-hidden border border-white/10"
+            :style="{ '--bf-t': (campaignForm.tickerSpeed || 26) + 's' }"
+            :title="campaignForm.tickerTooltip"
+          >
+            <div class="px-bf-pista">
+              <span>
+                <template v-for="(phrase, pIdx) in previewTickerPhrases" :key="'p1-' + pIdx"><b>{{ phrase }}</b><i></i></template>
+              </span>
+              <span>
+                <template v-for="(phrase, pIdx) in previewTickerPhrases" :key="'p2-' + pIdx"><b>{{ phrase }}</b><i></i></template>
+              </span>
+            </div>
+          </div>
+          <div v-else class="py-2.5 px-4 rounded-xl bg-slate-950 border border-dashed border-slate-800 text-center text-slate-500 font-mono">
+            Cinta promocional desactivada actualmente para los clientes.
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
+          <!-- Columna 1: Cinta Animada Superior -->
+          <div class="bg-slate-950/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="font-black text-amber-300 uppercase tracking-wider text-[11px]">1. Barra Animada Superior (px-bf-cinta)</span>
+              <label class="flex items-center gap-2 text-slate-200 font-bold cursor-pointer">
+                <input v-model="campaignForm.tickerEnabled" @change="campaignFormDirty = true" type="checkbox" class="accent-amber-400">
+                <span>Mostrar cinta arriba</span>
+              </label>
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Texto de Promoción (separa cada frase con <code class="text-amber-300">|</code>)</label>
+              <textarea
+                v-model="campaignForm.tickerText"
+                @input="campaignFormDirty = true"
+                rows="3"
+                class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white font-semibold focus:border-amber-400 outline-none"
+                placeholder="🔥 BLACK FRIDAY HASTA 60% OFF | CUPÓN BLACKPRO | COMBOS STREAMING 4K | ENTREGA 60-90 MIN"
+              ></textarea>
+            </div>
+
+            <!-- Frases individuales con quitar / agregar rápido -->
+            <div class="space-y-2">
+              <div class="flex flex-wrap gap-1.5">
+                <span
+                  v-for="(phrase, idx) in previewTickerPhrases"
+                  :key="idx"
+                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-amber-500/30 text-amber-200 font-bold text-[10px]"
+                >
+                  <span>{{ phrase }}</span>
+                  <button type="button" @click="removeTickerPhraseAt(idx)" class="text-rose-400 hover:text-white font-black cursor-pointer" title="Quitar frase">✕</button>
+                </span>
+              </div>
+              <div class="flex gap-2">
+                <input
+                  v-model="newTickerPhrase"
+                  @keydown.enter.prevent="addTickerPhraseItem"
+                  type="text"
+                  placeholder="Agregar nueva frase (ej: 🎁 NUEVOS COMBOS 2026)..."
+                  class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white text-xs outline-none focus:border-amber-400"
+                >
+                <button type="button" @click="addTickerPhraseItem" class="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 font-black border border-amber-500/40 transition cursor-pointer">
+                  + Agregar Frase
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Al hacer clic en la cinta:</label>
+                <select v-model="campaignForm.tickerTarget" @change="campaignFormDirty = true" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-white font-bold cursor-pointer">
+                  <option value="popup">🔥 Abrir Popup de Promoción &amp; Cupón</option>
+                  <option value="combos">🎁 Ir a Combos en Oferta (/combos)</option>
+                  <option value="gaming">🎮 Ir a Juegos PS5/PS4 (/juegos)</option>
+                  <option value="streaming">🎬 Ir a Suscripciones 4K (/suscripciones)</option>
+                  <option value="physical">📦 Ir a Catálogo Físico (/catalogo)</option>
+                  <option value="sorteos">🎉 Ir a Sorteos &amp; Cupones (/sorteos)</option>
+                  <option value="custom_url">🔗 Abrir URL / Ruta personalizada</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Velocidad giro (<code class="text-amber-300">--bf-t</code>): <strong class="text-white">{{ campaignForm.tickerSpeed }}s</strong>
+                </label>
+                <div class="flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5">
+                  <span class="text-[9px] text-slate-400">Rápida</span>
+                  <input v-model.number="campaignForm.tickerSpeed" @input="campaignFormDirty = true" type="range" min="10" max="50" step="1" class="w-full accent-amber-400 cursor-pointer">
+                  <span class="text-[9px] text-slate-400">Lenta</span>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="campaignForm.tickerTarget === 'custom_url'">
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Ruta interna o URL externa</label>
+              <input v-model="campaignForm.tickerCustomUrl" @input="campaignFormDirty = true" type="text" placeholder="/combos o https://..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-white font-mono">
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Tooltip al pasar el mouse (<code class="text-slate-300">title</code>)</label>
+              <input v-model="campaignForm.tickerTooltip" @input="campaignFormDirty = true" type="text" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-slate-200">
+            </div>
+          </div>
+
+          <!-- Columna 2: Banner Hero & Popup de Promoción -->
+          <div class="bg-slate-950/90 border border-slate-800 rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="font-black text-pink-300 uppercase tracking-wider text-[11px]">2. Banner Hero Portada &amp; Popup Promoción</span>
+              <label class="flex items-center gap-2 text-slate-200 font-bold cursor-pointer">
+                <input v-model="campaignForm.heroPromoEnabled" @change="campaignFormDirty = true" type="checkbox" class="accent-pink-400">
+                <span>Mostrar Banner Hero</span>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Badge Hero</label>
+                <input v-model="campaignForm.heroPromoBadge" @input="campaignFormDirty = true" type="text" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-amber-300 font-bold">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Cupón destacado + Descuento</label>
+                <div class="grid grid-cols-2 gap-1.5">
+                  <input v-model="campaignForm.promoCouponCode" @input="campaignFormDirty = true" type="text" placeholder="BLACKPRO" class="bg-slate-900 border border-slate-700 rounded-xl p-2 text-amber-300 font-mono font-black uppercase">
+                  <input v-model="campaignForm.promoCouponBadge" @input="campaignFormDirty = true" type="text" placeholder="Hasta 60% OFF" class="bg-slate-900 border border-slate-700 rounded-xl p-2 text-emerald-300 font-bold">
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Título Principal Banner Hero</label>
+              <input v-model="campaignForm.heroPromoTitle" @input="campaignFormDirty = true" type="text" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-white font-bold">
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Descripción / Bajada Banner Hero</label>
+              <input v-model="campaignForm.heroPromoSubtitle" @input="campaignFormDirty = true" type="text" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-slate-200">
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Título Popup Promo</label>
+                <input v-model="campaignForm.promoPopupTitle" @input="campaignFormDirty = true" type="text" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-white font-bold">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Texto Botón Popup</label>
+                <input v-model="campaignForm.promoPopupCtaLabel" @input="campaignFormDirty = true" type="text" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-amber-200 font-bold">
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Descripción Popup Promo</label>
+              <textarea v-model="campaignForm.promoPopupDescription" @input="campaignFormDirty = true" rows="2" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-slate-200"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" @click="saveCampaignBanner" class="w-full py-3 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-pink-500 hover:brightness-110 text-slate-950 font-black text-xs sm:text-sm cursor-pointer shadow-lg shadow-amber-500/20">
+          💾 Guardar Texto de Promoción, Cinta Superior y Sincronizar en Tienda
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
       <!-- Banner Superior Storefront & Políticas -->
       <div class="bg-[#020617] border border-sky-500/30 rounded-3xl p-5 space-y-4">
         <h3 class="text-base font-black text-white">📢 Banner Activo en Portada &amp; Regla Anti-Acumulación</h3>
@@ -1483,6 +1795,7 @@ const clearClicksHistory = () => {
         <button type="button" @click="copySocialCopy" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer">
           📋 Copiar Copy + Link con Atribución
         </button>
+      </div>
       </div>
     </div>
 

@@ -249,6 +249,80 @@ const isTabActive = (tab) => {
 const handleOpenCart = () => {
   cartStore.openDrawer()
 }
+// Cinta promocional animada superior (px-bf-cinta) controlada desde Panel Texto de Promoción
+const DEFAULT_RIBBON_PHRASES = [
+  '🔥 BLACK FRIDAY HASTA 60% OFF',
+  'CUPÓN BLACKPRO',
+  'JUEGOS PS5/PS4',
+  'STREAMING 4K',
+  'ENTREGA 60-90 MIN',
+  'GARANTÍA TOTAL',
+  'STREAMEPRO OFICIAL'
+]
+
+const promoRibbonCampaign = computed(() => adminStore.marketingCampaign || {})
+const promoRibbonEnabled = computed(() => promoRibbonCampaign.value?.tickerEnabled !== false)
+const promoRibbonSpeed = computed(() => {
+  const num = Number(promoRibbonCampaign.value?.tickerSpeed ?? 26)
+  return Number.isFinite(num) ? Math.min(60, Math.max(8, num)) : 26
+})
+const promoRibbonTooltip = computed(() =>
+  String(promoRibbonCampaign.value?.tickerTooltip || '').trim() ||
+  '🔥 ¡Hacé clic para ver el catálogo y promos activas!'
+)
+const promoRibbonPhrases = computed(() => {
+  const raw = String(promoRibbonCampaign.value?.tickerText || '')
+  const parsed = raw
+    .split(/\s*(?:\||•|\n)\s*/g)
+    .map(s => s.trim())
+    .filter(Boolean)
+  return parsed.length > 0 ? parsed : DEFAULT_RIBBON_PHRASES
+})
+
+const handlePromoRibbonClick = async () => {
+  const target = promoRibbonCampaign.value?.tickerTarget || 'popup'
+  const customUrl = String(promoRibbonCampaign.value?.tickerCustomUrl || '').trim()
+
+  if (target === 'custom_url' && customUrl) {
+    if (/^https?:\/\//i.test(customUrl)) {
+      window.open(customUrl, '_blank', 'noopener,noreferrer')
+    } else {
+      router.push(customUrl.startsWith('/') ? customUrl : `/${customUrl}`)
+    }
+    return
+  }
+
+  if (target === 'combos') {
+    router.push(getAppSectionLink('combos'))
+    return
+  }
+  if (target === 'gaming') {
+    router.push(getAppSectionLink('juegos'))
+    return
+  }
+  if (target === 'streaming') {
+    router.push(getAppSectionLink('suscripciones'))
+    return
+  }
+  if (target === 'physical') {
+    router.push(getAppSectionLink('tienda'))
+    return
+  }
+  if (target === 'sorteos') {
+    router.push(getAppSectionLink('sorteos'))
+    return
+  }
+
+  // Default: 'popup' — abre modal promocional en HomeView (navega primero si está en portal/admin/etc.)
+  const p = String(route.path || '/').toLowerCase()
+  const isStorefrontRoute = ['/', '/combos', '/paquetes', '/ofertas', '/juegos', '/gaming', '/videojuegos', '/ps5', '/ps4', '/ps3', '/playstation', '/suscripciones', '/streaming', '/digital', '/tienda', '/catalogo', '/productos', '/sorteos'].some(prefix => p === prefix || p.startsWith(prefix + '/'))
+  if (!isStorefrontRoute) {
+    await router.push({ path: '/', query: { promoPopup: '1' } })
+  }
+  setTimeout(() => {
+    window.dispatchEvent(new CustomEvent('open-black-friday-modal'))
+  }, isStorefrontRoute ? 10 : 120)
+}
 </script>
 
 <template>
@@ -258,17 +332,17 @@ const handleOpenCart = () => {
     <div class="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] rounded-full bg-blue-600/10 blur-[120px] pointer-events-none"></div>
 
     <!-- Cinta Superior Oficial BLACK FRIDAY StreamePro -->
-    <!-- Cinta Superior Oficial BLACK FRIDAY StreamePro (Interactiva con Apertura de Ofertas) -->
+    <!-- Cinta Superior Promocional Editable desde Panel Texto de Promoción -->
     <div 
-      v-if="!isRecruitmentArea" 
+      v-if="!isRecruitmentArea && promoRibbonEnabled" 
       class="px-bf-cinta px-bf-viva px-bf-lista cursor-pointer select-none group" 
-      style="--bf-t: 26s;"
-      @click="triggerBlackFridayPopup"
-      title="🔥 ¡Hacé clic para ver el catálogo y cupón BLACKPRO con hasta 60% OFF!"
+      :style="{ '--bf-t': promoRibbonSpeed + 's' }"
+      @click="handlePromoRibbonClick"
+      :title="promoRibbonTooltip"
     >
       <div class="px-bf-pista">
-        <span><b>🔥 BLACK FRIDAY HASTA 60% OFF</b><i></i><b>CUPÓN BLACKPRO</b><i></i><b>JUEGOS PS5/PS4</b><i></i><b>STREAMING 4K</b><i></i><b>ENTREGA 60-90 MIN</b><i></i><b>GARANTÍA TOTAL</b><i></i><b>STREAMEPRO OFICIAL</b><i></i></span>
-        <span><b>🔥 BLACK FRIDAY HASTA 60% OFF</b><i></i><b>CUPÓN BLACKPRO</b><i></i><b>JUEGOS PS5/PS4</b><i></i><b>STREAMING 4K</b><i></i><b>ENTREGA 60-90 MIN</b><i></i><b>GARANTÍA TOTAL</b><i></i><b>STREAMEPRO OFICIAL</b><i></i></span>
+        <span><template v-for="(phrase, idx) in promoRibbonPhrases" :key="'r1-' + idx"><b>{{ phrase }}</b><i></i></template></span>
+        <span><template v-for="(phrase, idx) in promoRibbonPhrases" :key="'r2-' + idx"><b>{{ phrase }}</b><i></i></template></span>
       </div>
     </div>
 

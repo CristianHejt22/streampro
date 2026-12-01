@@ -9,7 +9,7 @@ import { saveReceipt, processReceiptFile } from '../services/receiptCloudStorage
 import { getRememberedSession } from '../services/biometrics'
 import { TRUST_METRICS } from '../services/customerReviewsData'
 import { computeReferrerRewardBreakdown, normalizePromoCode } from '../utils/marketing'
-import { parseComboDevices, formatComboDevicesLabel } from '../services/officialCombosData'
+import { parseComboDevices, formatComboDevicesLabel, calculateCustomComboQuote } from '../services/officialCombosData'
 import { getStreamingBrandMeta } from '../services/streamingBrandMeta'
 
 const SharePlaqueModal = defineAsyncComponent(() => import('../components/SharePlaqueModal.vue'))
@@ -345,21 +345,25 @@ const getPlanFeatureHint = (plan) => {
 }
 
 const openSharePlaqueForPackage = (pkg) => {
-  const promo = parseArsNum(pkg.promoPrice)
-  const orig = parseArsNum(pkg.originalPrice)
+  const opt = getSelectedComboOption(pkg)
+  const promo = parseArsNum(opt?.promoPrice ?? pkg.promoPrice)
+  const orig = parseArsNum(opt?.originalPrice ?? pkg.originalPrice)
   const disc = orig > promo && orig > 0 ? Math.round(((orig - promo) / orig) * 100) : 0
+  const optBadge = opt ? String(opt.label || '') : ''
   sharePlaquePayload.value = {
     mode: 'single',
     productType: 'package',
     id: pkg.id,
-    title: pkg.title,
-    subtitle: pkg.description || `${(pkg.services || []).length} Plataformas oficiales con perfil privado`,
+    title: opt ? `${pkg.title} (${optBadge})` : pkg.title,
+    subtitle: optBadge
+      ? `${optBadge} · ${pkg.description || `${(pkg.services || []).length} Plataformas oficiales`}`
+      : (pkg.description || `${(pkg.services || []).length} Plataformas oficiales con perfil privado`),
     priceNumeric: promo,
     originalPrice: orig > promo ? orig : 0,
     discountPct: disc,
     tag: pkg.badge || `COMBO ${(pkg.services || []).length} EN 1`,
     image: pkg.image || '/flyers/combos/combo-default.jpg',
-    services: pkg.services || []
+    services: opt?.services || pkg.services || []
   }
   showSharePlaqueModal.value = true
 }
@@ -1917,15 +1921,17 @@ const dismissGamingPopupForToday = () => {
 
 const handleGamingPopupExplore = () => {
   showGamingAttentionPopup.value = false
-  navigateToSection('gaming')
+  selectStoreSection('gaming')
 }
 
 const copyBlackFridayCoupon = () => {
+  const code = String(adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BLACKPRO').trim().toUpperCase()
+  const badge = String(adminStore.marketingCampaign?.promoCouponBadge || 'Hasta 60% OFF').trim()
   try {
-    navigator.clipboard.writeText('BLACKPRO')
-    toast.add('¡Cupón BLACKPRO copiado! Disfrutá hasta 60% OFF en tu orden 🔥', 'success')
+    navigator.clipboard.writeText(code)
+    toast.add(`¡Cupón ${code} copiado! Disfrutá ${badge} en tu orden 🔥`, 'success')
   } catch (_) {
-    toast.add('Cupón de descuento: BLACKPRO', 'info')
+    toast.add(`Cupón de descuento: ${code}`, 'info')
   }
 }
 
@@ -1933,10 +1939,17 @@ const openBlackFridayModal = () => {
   showGamingAttentionPopup.value = true
 }
 
+const handlePromoPopupExplorePackages = () => {
+  showGamingAttentionPopup.value = false
+  selectStoreSection('packages')
+}
+
 const handleBlackFridayWhatsApp = (itemTitle = '') => {
   showGamingAttentionPopup.value = false
+  const code = String(adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BLACKPRO').trim().toUpperCase()
+  const badge = String(adminStore.marketingCampaign?.promoCouponBadge || 'Hasta 60% OFF').trim()
   const mention = itemTitle ? ` por *${itemTitle}*` : ' por las ofertas activas'
-  const msg = `¡Hola ${resellerStoreName.value}! Vi la promo oficial de *BLACK FRIDAY* en la web y quiero aprovechar el cupón *BLACKPRO* con hasta 60% OFF${mention} 🎮🍿🔥`
+  const msg = `¡Hola ${resellerStoreName.value}! Vi la promo oficial en la web y quiero aprovechar el cupón *${code}* (${badge})${mention} 🎮🍿🔥`
   const cleanPhone = effectiveDistributorPhone.value.replace(/[^0-9]/g, '') || '5492915658321'
   window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank')
 }
@@ -2203,6 +2216,11 @@ const applyRouteParams = () => {
       clientForm.value.isSharedUrl = true
       toast.add(`🎯 Mostrando selección compartida (${ids.length} productos)`, 'info')
     }
+  }
+
+  // Apertura automática de popup promocional desde cinta superior (?promoPopup=1)
+  if (route.query.promoPopup === '1') {
+    openBlackFridayModal()
   }
 
   // Apertura automática del carrito si viene en URL (?openCart=true)
@@ -3170,9 +3188,154 @@ watch(
   }
 )
 
+// ==========================================
+// OPCIONES SELECCIONABLES DE COMBOS & ARMADOR A MEDIDA EN CATÁLOGO
+// ==========================================
+const selectedComboOptionId = ref({})
+const showCustomComboBuilder = ref(true)
+const customComboDuration = ref('30')
+const customComboSelections = ref([
+  { platform: 'Max', planKey: '1_perfil' },
+  { platform: 'Disney+', planKey: '1_perfil' }
+])
+
+const getComboActiveOptions = (pkg) => {
+  if (!pkg || !Array.isArray(pkg.options)) return []
+  return pkg.options.filter(o => o && o.active !== false)
+}
+
+const getSelectedComboOption = (pkg) => {
+  const opts = getComboActiveOptions(pkg)
+  if (opts.length === 0) return null
+  const chosenId = selectedComboOptionId.value[pkg.id]
+  return opts.find(o => o.id === chosenId) || opts[0]
+}
+
+const selectComboOption = (pkgId, optionId) => {
+  selectedComboOptionId.value = {
+    ...selectedComboOptionId.value,
+    [pkgId]: optionId
+  }
+}
+
+const getComboPromoPrice = (pkg) => {
+  const opt = getSelectedComboOption(pkg)
+  return Number((opt ? opt.promoPrice : pkg?.promoPrice) || 0)
+}
+
+const getComboOrigPrice = (pkg) => {
+  const opt = getSelectedComboOption(pkg)
+  return Number((opt ? opt.originalPrice : pkg?.originalPrice) || 0)
+}
+
+const getComboDiscountPct = (pkg) => {
+  const opt = getSelectedComboOption(pkg)
+  const promo = getComboPromoPrice(pkg)
+  const orig = getComboOrigPrice(pkg)
+  if (orig > promo && orig > 0) return Math.round(((orig - promo) / orig) * 100)
+  return Number(opt?.discountPercent ?? pkg?.discountPercent ?? 0)
+}
+
+const getComboDevicesDisplay = (pkg) => {
+  const opt = getSelectedComboOption(pkg)
+  if (opt) return opt.devicesLabel || formatComboDevicesLabel(opt.devices || 1)
+  return formatDevicesBadge(pkg)
+}
+
+const getComboDurationDisplay = (pkg) => {
+  const opt = getSelectedComboOption(pkg)
+  return String(opt?.durationDays || pkg?.durationDays || '30')
+}
+
+const availableComboBuilderPlatforms = computed(() => {
+  const catalog = adminStore.pricingCatalog || {}
+  return Object.keys(catalog).filter(k => catalog[k] && catalog[k].plans && Object.keys(catalog[k].plans).length > 0)
+})
+
+const getCustomComboSelection = (platKey) => {
+  return customComboSelections.value.find(s => s.platform === platKey) || null
+}
+
+const togglePlatformInCustomCombo = (platKey) => {
+  const idx = customComboSelections.value.findIndex(s => s.platform === platKey)
+  if (idx !== -1) {
+    if (customComboSelections.value.length <= 2) {
+      toast.add('Un combo requiere al menos 2 servicios combinados', 'warning')
+      return
+    }
+    customComboSelections.value.splice(idx, 1)
+    return
+  }
+  if (customComboSelections.value.length >= 6) {
+    toast.add('Máximo 6 servicios por combo a medida (podés sumar más en el carrito)', 'info')
+    return
+  }
+  const plans = adminStore.pricingCatalog?.[platKey]?.plans || {}
+  const firstPlanKey = Object.keys(plans)[0] || '1_perfil'
+  customComboSelections.value.push({ platform: platKey, planKey: firstPlanKey })
+}
+
+const setCustomComboPlan = (platKey, planKey) => {
+  const found = customComboSelections.value.find(s => s.platform === platKey)
+  if (found) found.planKey = planKey
+}
+
+const customComboQuote = computed(() => {
+  return calculateCustomComboQuote(
+    customComboSelections.value,
+    Number(customComboDuration.value || 30),
+    adminStore.pricingCatalog || {}
+  )
+})
+
+const addCustomComboToCart = () => {
+  if (customComboSelections.value.length < 2) {
+    toast.add('Elegí al menos 2 plataformas para armar tu combo', 'warning')
+    return
+  }
+  const quote = customComboQuote.value
+  cartStore.addPackageItem(quote, {
+    id: `custom-${customComboDuration.value}d`,
+    label: `${quote.services.length} Servicios · ${quote.durationDays} Días`,
+    devices: quote.devices,
+    devicesLabel: quote.devicesLabel,
+    durationDays: quote.durationDays,
+    promoPrice: quote.promoPrice,
+    originalPrice: quote.originalPrice,
+    providerCost: quote.providerCost,
+    resellerProfit: quote.resellerProfit,
+    services: quote.services
+  })
+  toast.add(`¡Tu "${quote.title}" fue agregado con ${quote.discountPercent}% OFF!`, 'success')
+  showCartDrawer.value = true
+}
+
+const shareCustomComboWhatsApp = () => {
+  if (customComboSelections.value.length < 2) {
+    toast.add('Elegí al menos 2 plataformas para consultar', 'warning')
+    return
+  }
+  const quote = customComboQuote.value
+  const listTxt = quote.services.map(s => `• ${s.platform} (${s.planLabel})`).join('\n')
+  const msg = `🧩 *COMBO A MEDIDA STREAMEPRO*\n${listTxt}\n⏱️ Duración: ${quote.durationDays} días\n🔥 Ahorro aplicado: ${quote.discountPercent}% OFF\n💰 Precio Final: *$${Number(quote.promoPrice || 0).toLocaleString('es-AR')} ARS*\n\n¡Quiero activarlo!`
+  const cleanPhone = effectiveDistributorPhone.value.replace(/[^0-9]/g, '') || '5492915658321'
+  window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank')
+}
+
+const resolveMarketingCtaPath = () => {
+  const c = adminStore.marketingCampaign || {}
+  if (c.bannerCtaLink) return c.bannerCtaLink
+  if (c.bannerCtaTarget === 'combos' || c.bannerCtaTarget === 'packages') return '/combos'
+  if (c.bannerCtaTarget === 'gaming') return '/juegos'
+  if (c.bannerCtaTarget === 'streaming') return '/suscripciones'
+  if (c.bannerCtaTarget === 'apply_highlight' && c.highlightedCode) return `/?promo=${encodeURIComponent(c.highlightedCode)}`
+  return '/sorteos'
+}
+
 const addPackageToCart = (pkg) => {
-  cartStore.addPackageItem(pkg)
-  toast.add(`¡Combo "${pkg.title}" agregado al pedido!`, 'success')
+  const opt = getSelectedComboOption(pkg)
+  cartStore.addPackageItem(pkg, opt)
+  toast.add(opt ? `¡Combo "${pkg.title}" (${opt.label}) agregado al pedido!` : `¡Combo "${pkg.title}" agregado al pedido!`, 'success')
   showCartDrawer.value = true
 }
 
@@ -3194,10 +3357,14 @@ const sharePackageLink = (pkg) => {
 }
 
 const sharePackageWhatsApp = (pkg) => {
+  const opt = getSelectedComboOption(pkg)
+  const promo = getComboPromoPrice(pkg)
+  const orig = getComboOrigPrice(pkg)
   const link = getPackageShareUrl(pkg)
-  const savings = pkg.originalPrice > pkg.promoPrice ? ` (Ahorras $${(pkg.originalPrice - pkg.promoPrice).toLocaleString()} ARS)` : ''
-  const platforms = pkg.services.map(s => s.platform).join(' + ')
-  const msg = `🎁 *SUPER COMBO STREAMEPRO: ${pkg.title}*\n🎬 Incluye: ${platforms}\n💰 Precio Promo: *$${pkg.promoPrice.toLocaleString()} ARS*${savings}\n\n👉 Aprovecha esta oferta garantizada aquí:\n${link}`
+  const savings = orig > promo ? ` (Ahorras $${(orig - promo).toLocaleString('es-AR')} ARS)` : ''
+  const platforms = (opt?.services || pkg.services || []).map(s => s.platform).join(' + ')
+  const optText = opt ? `\n🎛️ Opción: *${opt.label}*` : ''
+  const msg = `🎁 *SUPER COMBO STREAMEPRO: ${pkg.title}*${optText}\n🎬 Incluye: ${platforms}\n💰 Precio Promo: *$${promo.toLocaleString('es-AR')} ARS*${savings}\n\n👉 Aprovecha esta oferta garantizada aquí:\n${link}`
   window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank')
 }
 
@@ -3869,7 +4036,7 @@ const submitOrder = async () => {
       </div>
       <RouterLink
         v-if="adminStore.marketingCampaign.bannerCtaLabel"
-        :to="adminStore.marketingCampaign.bannerCtaLink || '/sorteos'"
+        :to="resolveMarketingCtaPath()"
         class="px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] shrink-0 transition shadow"
       >
         {{ adminStore.marketingCampaign.bannerCtaLabel }} →
@@ -4329,8 +4496,9 @@ const submitOrder = async () => {
 
     <!-- ==================== VISTA 1: PÁGINA PRINCIPAL / SELECCIONES DE OFERTAS MÚLTIPLES ==================== -->
     <div v-if="currentPageSection === 'home'" id="pagina-principal-ofertas" class="space-y-12 sm:space-y-16">
-      <!-- 0. BANNER HERO OFICIAL BLACK FRIDAY 2026 STREAMEPRO -->
+      <!-- 0. BANNER HERO PROMOCIONAL EDITABLE STREAMEPRO -->
       <div 
+        v-if="adminStore.marketingCampaign?.heroPromoEnabled !== false"
         @click="openBlackFridayModal"
         class="relative overflow-hidden rounded-3xl p-5 sm:p-7 bg-gradient-to-r from-[#0c0824] via-[#1a0f3d] to-[#120726] border-2 border-amber-400/40 hover:border-amber-400/80 shadow-[0_0_40px_rgba(245,158,11,0.25)] transition-all cursor-pointer group"
       >
@@ -4341,13 +4509,17 @@ const submitOrder = async () => {
           <div class="space-y-2 max-w-2xl">
             <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 text-xs font-mono font-black tracking-wider uppercase">
               <span class="animate-pulse">🔥</span>
-              <span>SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO</span>
+              <span>{{ adminStore.marketingCampaign?.heroPromoBadge || 'SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO' }}</span>
             </div>
-            <h3 class="text-xl sm:text-3xl font-black text-white tracking-tight leading-tight">
-              Ahorro Extremo en <span class="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-orange-400 to-pink-400">Juegos PS5/PS4 y Streaming 4K</span>
+            <h3 class="text-xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-white via-amber-200 to-pink-300 tracking-tight leading-tight">
+              {{ adminStore.marketingCampaign?.heroPromoTitle || 'Ahorro Extremo en Juegos PS5/PS4 y Streaming 4K' }}
             </h3>
             <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Disfrutá del cupón exclusivo <span class="bg-amber-400/20 text-amber-300 font-mono font-black px-2 py-0.5 rounded border border-amber-400/30">BLACKPRO</span> con licencias 100% oficiales, entrega express 60-90 min y garantía total de reposición.
+              Cupón activo
+              <span class="bg-amber-400/20 text-amber-300 font-mono font-black px-2 py-0.5 rounded border border-amber-400/30">
+                {{ adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BLACKPRO' }}
+              </span>
+              · {{ adminStore.marketingCampaign?.heroPromoSubtitle || 'Licencias 100% oficiales, entrega express 60-90 min y garantía total de reposición.' }}
             </p>
           </div>
 
@@ -4356,9 +4528,17 @@ const submitOrder = async () => {
               type="button" 
               class="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-pink-500 hover:from-amber-300 hover:to-pink-400 text-slate-950 font-black text-xs sm:text-sm shadow-xl shadow-amber-500/25 transition-all flex items-center justify-center gap-2 active:scale-95 cursor-pointer w-full sm:w-auto"
             >
-              <span>🎁</span>
+              <span>🔥</span>
               <span>Ver Ofertas & Cupón</span>
             </button>
+            <RouterLink 
+              :to="getSectionLink('combos')"
+              @click.stop
+              class="px-4 py-3 rounded-2xl bg-pink-500/20 hover:bg-pink-500/35 text-pink-200 hover:text-white border border-pink-400/40 font-black text-xs transition-all flex items-center justify-center gap-2 cursor-pointer w-full sm:w-auto"
+            >
+              <span>🎁</span>
+              <span>Ver Combos</span>
+            </RouterLink>
             <RouterLink 
               :to="getSectionLink('juegos')"
               @click.stop
@@ -4873,11 +5053,11 @@ const submitOrder = async () => {
                   </span>
                 </div>
                 <div class="absolute top-3 right-3 flex items-center gap-1.5">
-                  <span v-if="pkg.durationDays" class="text-[10px] font-bold text-emerald-300 bg-slate-950/90 backdrop-blur-md px-2 py-0.5 rounded-full border border-emerald-500/40 shadow">
-                    ⏱️ {{ pkg.durationDays }} Días
+                  <span class="text-[10px] font-bold text-emerald-300 bg-slate-950/90 backdrop-blur-md px-2 py-0.5 rounded-full border border-emerald-500/40 shadow">
+                    ⏱️ {{ getComboDurationDisplay(pkg) }} Días
                   </span>
                   <span class="text-[10px] font-bold text-sky-300 bg-slate-950/90 backdrop-blur-md px-2.5 py-0.5 rounded-full border border-sky-500/40 shadow font-mono">
-                    📱 {{ formatDevicesBadge(pkg) }}
+                    📱 {{ getComboDevicesDisplay(pkg) }}
                   </span>
                 </div>
               </div>
@@ -4887,11 +5067,11 @@ const submitOrder = async () => {
                   {{ pkg.badge || '🔥 OFERTA' }}
                 </span>
                 <div class="flex items-center gap-1.5">
-                  <span v-if="pkg.durationDays" class="text-[10px] font-mono text-emerald-300 bg-slate-900 px-2 py-0.5 rounded border border-emerald-500/30">
-                    ⏱️ {{ pkg.durationDays }} Días
+                  <span class="text-[10px] font-mono text-emerald-300 bg-slate-900 px-2 py-0.5 rounded border border-emerald-500/30">
+                    ⏱️ {{ getComboDurationDisplay(pkg) }} Días
                   </span>
                   <span class="text-[10px] font-mono text-sky-300 bg-slate-900 px-2 py-0.5 rounded border border-sky-500/30 font-bold">
-                    📱 {{ formatDevicesBadge(pkg) }}
+                    📱 {{ getComboDevicesDisplay(pkg) }}
                   </span>
                   <span class="text-[11px] font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
                     {{ pkg.services.length }} Plataformas
@@ -4912,7 +5092,7 @@ const submitOrder = async () => {
               <div class="bg-slate-950/80 p-3 rounded-2xl border border-slate-800/80 space-y-1.5">
                 <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Cuentas Incluidas:</span>
                 <div 
-                  v-for="(srv, sIdx) in pkg.services" 
+                  v-for="(srv, sIdx) in (getSelectedComboOption(pkg)?.services || pkg.services)" 
                   :key="sIdx"
                   class="flex items-center justify-between text-xs bg-slate-900/60 px-2.5 py-1.5 rounded-xl border border-slate-800/60"
                 >
@@ -4924,6 +5104,30 @@ const submitOrder = async () => {
                   <span class="text-xs font-mono font-bold text-slate-300">
                     ${{ Number(srv.regularPrice || 0).toLocaleString('es-AR') }}
                   </span>
+                </div>
+              </div>
+
+              <!-- Opciones Seleccionables del Combo -->
+              <div v-if="getComboActiveOptions(pkg).length > 0" class="bg-slate-950/85 p-2.5 rounded-2xl border border-pink-500/25 space-y-1.5">
+                <span class="text-[10px] font-black uppercase tracking-wider text-pink-300 flex items-center gap-1">
+                  <span>🎛️</span> Elegí tu opción:
+                </span>
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="opt in getComboActiveOptions(pkg)"
+                    :key="opt.id"
+                    type="button"
+                    @click.stop="selectComboOption(pkg.id, opt.id)"
+                    :class="[
+                      'px-2.5 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex items-center gap-1.5',
+                      getSelectedComboOption(pkg)?.id === opt.id
+                        ? 'bg-gradient-to-r from-pink-500 to-purple-500 text-white border-pink-300 shadow'
+                        : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-pink-400/50 hover:text-white'
+                    ]"
+                  >
+                    <span>{{ opt.label }}</span>
+                    <span class="font-mono opacity-90">${{ Number(opt.promoPrice || 0).toLocaleString('es-AR') }}</span>
+                  </button>
                 </div>
               </div>
 
@@ -4950,15 +5154,15 @@ const submitOrder = async () => {
                 <div>
                   <span class="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Precio Promo Venta</span>
                   <div class="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-pink-400 via-rose-300 to-amber-300 font-mono">
-                    ${{ Number(pkg.promoPrice || 0).toLocaleString('es-AR') }} <span class="text-xs font-bold text-slate-400">ARS</span>
+                    ${{ getComboPromoPrice(pkg).toLocaleString('es-AR') }} <span class="text-xs font-bold text-slate-400">ARS</span>
                   </div>
-                  <span v-if="pkg.originalPrice > pkg.promoPrice" class="text-[10px] text-slate-400 line-through block font-mono">
-                    Precio Lista (Antes): ${{ Number(pkg.originalPrice || 0).toLocaleString('es-AR') }} ARS
+                  <span v-if="getComboOrigPrice(pkg) > getComboPromoPrice(pkg)" class="text-[10px] text-slate-400 line-through block font-mono">
+                    Precio Lista (Antes): ${{ getComboOrigPrice(pkg).toLocaleString('es-AR') }} ARS
                   </span>
                 </div>
-                <div v-if="pkg.originalPrice > pkg.promoPrice" class="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-black px-2.5 py-1.5 rounded-xl text-center">
+                <div v-if="getComboOrigPrice(pkg) > getComboPromoPrice(pkg)" class="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-black px-2.5 py-1.5 rounded-xl text-center">
                   <span class="text-[9px] uppercase font-bold block text-emerald-400">Ahorro</span>
-                  <span class="text-sm font-black">-{{ pkg.discountPercent || Math.round(((pkg.originalPrice - pkg.promoPrice) / pkg.originalPrice) * 100) }}%</span>
+                  <span class="text-sm font-black">-{{ getComboDiscountPct(pkg) }}%</span>
                 </div>
               </div>
             </div>
@@ -4968,7 +5172,7 @@ const submitOrder = async () => {
                 @click="addPackageToCart(pkg)" 
                 class="w-full bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-400 hover:to-pink-400 text-white font-black py-2.5 px-4 rounded-xl transition-all shadow-lg shadow-pink-500/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95 text-xs sm:text-sm"
               >
-                <span>+ Agregar Combo al Pedido</span>
+                <span>+ Agregar {{ getSelectedComboOption(pkg) ? 'Opción Elegida' : 'Combo al Pedido' }}</span>
               </button>
               <div class="grid grid-cols-2 gap-2">
                 <button 
@@ -5395,10 +5599,19 @@ const submitOrder = async () => {
               <p class="text-xs text-slate-300 mt-0.5">Max, Disney+, Netflix, Prime Video, Spotify, YouTube, IPTV y herramientas digitales con activación oficial, PIN exclusivo y garantía inmediata.</p>
             </div>
           </div>
-          <span class="text-xs font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30 px-3.5 py-1.5 rounded-xl shrink-0 flex items-center gap-2 shadow-sm">
-            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>{{ filteredProducts.length }} Disponibles</span>
-          </span>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <RouterLink
+              to="/combos"
+              class="text-xs font-black bg-gradient-to-r from-purple-500/25 to-pink-500/25 hover:from-purple-500/40 hover:to-pink-500/40 text-pink-200 border border-pink-500/40 px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 shadow-sm transition"
+            >
+              <span>🎁</span>
+              <span>Armar Combo / Packs ({{ adminStore.packages.filter(p => p.active).length }}) →</span>
+            </RouterLink>
+            <span class="text-xs font-mono font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30 px-3.5 py-1.5 rounded-xl flex items-center gap-2 shadow-sm">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span>{{ filteredProducts.length }} Disponibles</span>
+            </span>
+          </div>
         </div>
 
         <!-- Chips Interactivos de Plataformas Digitales -->
@@ -5838,6 +6051,14 @@ const submitOrder = async () => {
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5 shrink-0 w-full md:w-auto justify-end">
+          <button
+            type="button"
+            @click="showCustomComboBuilder = !showCustomComboBuilder"
+            class="px-4 py-2.5 rounded-xl font-black text-xs bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white border border-pink-400/40 transition-all flex items-center gap-1.5 shadow-lg cursor-pointer"
+          >
+            <span>🧩</span>
+            <span>{{ showCustomComboBuilder ? 'Ocultar Armador de Combo' : 'Armar Combo a Medida' }}</span>
+          </button>
           <a 
             :href="getWhatsAppContactUrl('¡Hola! Me gustaría armar un combo personalizado a mi medida.')"
             target="_blank"
@@ -5845,7 +6066,7 @@ const submitOrder = async () => {
             class="px-4 py-2.5 rounded-xl font-bold text-xs bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 transition-all flex items-center gap-1.5 shadow-sm"
           >
             <span>💬</span>
-            <span>Combo a Medida por WhatsApp</span>
+            <span>Consultar por WhatsApp</span>
           </a>
           <button 
             v-if="isPhysicalNavVisible"
@@ -5904,6 +6125,103 @@ const submitOrder = async () => {
         </button>
       </div>
 
+      <!-- ARMADOR INTERACTIVO: COMBO A MEDIDA EN EL CATÁLOGO -->
+      <div v-if="showCustomComboBuilder && availableComboBuilderPlatforms.length >= 2" class="bg-gradient-to-br from-slate-950 via-purple-950/25 to-slate-950 border border-pink-500/35 rounded-3xl p-5 sm:p-6 shadow-2xl space-y-4">
+        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-white/[0.08] pb-3.5">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="text-xl">🧩</span>
+              <h4 class="text-base sm:text-lg font-black text-white">Armá tu Combo a Medida en el Catálogo</h4>
+              <span v-if="customComboQuote.discountPercent > 0" class="text-[10px] font-mono font-black px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                -{{ customComboQuote.discountPercent }}% AHORRO AUTO
+              </span>
+            </div>
+            <p class="text-xs text-slate-400 mt-0.5">Elegí 2 o más servicios, seleccioná sus opciones de pantallas y duración, y agregalo directo al carrito.</p>
+          </div>
+          <div class="flex items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-bold">
+            <button
+              type="button"
+              @click="customComboDuration = '30'"
+              :class="['px-3 py-1 rounded-lg transition cursor-pointer', customComboDuration === '30' ? 'bg-pink-500 text-white' : 'text-slate-400 hover:text-white']"
+            >30 Días</button>
+            <button
+              type="button"
+              @click="customComboDuration = '60'"
+              :class="['px-3 py-1 rounded-lg transition cursor-pointer', customComboDuration === '60' ? 'bg-pink-500 text-white' : 'text-slate-400 hover:text-white']"
+            >60 Días (+Extra OFF)</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+          <div
+            v-for="platKey in availableComboBuilderPlatforms"
+            :key="platKey"
+            :class="[
+              'p-3 rounded-2xl border transition flex flex-col justify-between gap-2',
+              getCustomComboSelection(platKey)
+                ? 'bg-pink-950/35 border-pink-400/70 shadow-md shadow-pink-500/10'
+                : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
+            ]"
+          >
+            <div class="flex items-center justify-between gap-2 cursor-pointer" @click="togglePlatformInCustomCombo(platKey)">
+              <span class="text-xs font-black text-white truncate">{{ adminStore.pricingCatalog?.[platKey]?.name || platKey }}</span>
+              <span
+                :class="[
+                  'w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black shrink-0',
+                  getCustomComboSelection(platKey) ? 'bg-pink-500 text-white' : 'bg-slate-800 text-slate-400'
+                ]"
+              >{{ getCustomComboSelection(platKey) ? '✓' : '+' }}</span>
+            </div>
+            <div v-if="getCustomComboSelection(platKey)">
+              <select
+                :value="getCustomComboSelection(platKey).planKey"
+                @change="setCustomComboPlan(platKey, $event.target.value)"
+                class="w-full bg-slate-950 border border-pink-500/40 rounded-lg p-1.5 text-[11px] text-pink-200 font-semibold outline-none cursor-pointer"
+              >
+                <option
+                  v-for="(pl, pKey) in (adminStore.pricingCatalog?.[platKey]?.plans || {})"
+                  :key="pKey"
+                  :value="pKey"
+                >
+                  {{ pl.label }} · ${{ Number(pl.clientPrice || 0).toLocaleString('es-AR') }}
+                </option>
+              </select>
+            </div>
+            <div v-else class="text-[10px] text-slate-500 font-mono cursor-pointer" @click="togglePlatformInCustomCombo(platKey)">
+              Desde ${{ Math.min(...Object.values(adminStore.pricingCatalog?.[platKey]?.plans || {}).map(p => Number(p.clientPrice || 0)).filter(Boolean)).toLocaleString('es-AR') }}
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-slate-950/90 p-4 rounded-2xl border border-pink-500/25">
+          <div class="space-y-0.5">
+            <span class="text-[10px] uppercase tracking-wider font-bold text-slate-400 block">
+              {{ customComboQuote.services.length }} plataformas · {{ customComboQuote.durationDays }} Días
+            </span>
+            <div class="flex items-baseline gap-2.5">
+              <span class="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-pink-400 to-amber-300 font-mono">
+                ${{ Number(customComboQuote.promoPrice || 0).toLocaleString('es-AR') }} ARS
+              </span>
+              <span v-if="customComboQuote.originalPrice > customComboQuote.promoPrice" class="text-xs text-slate-500 line-through font-mono">
+                ${{ Number(customComboQuote.originalPrice || 0).toLocaleString('es-AR') }} ARS
+              </span>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              @click="shareCustomComboWhatsApp"
+              class="px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/40 font-bold text-xs cursor-pointer transition"
+            >💬 Consultar</button>
+            <button
+              type="button"
+              @click="addCustomComboToCart"
+              class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white font-black text-xs shadow-lg cursor-pointer transition active:scale-95"
+            >+ Agregar Combo Armado al Carrito</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Grid de Paquetes -->
       <div v-if="filteredPackages.length === 0" class="text-center py-16 bg-slate-900/40 rounded-3xl border border-slate-800 text-slate-400">
         <span class="text-3xl block mb-2">🔍</span>
@@ -5929,11 +6247,11 @@ const submitOrder = async () => {
                 </span>
               </div>
               <div class="absolute top-3 right-3 flex items-center gap-1.5">
-                <span v-if="pkg.durationDays" class="text-[10px] font-bold text-emerald-300 bg-slate-950/90 backdrop-blur-md px-2 py-0.5 rounded-full border border-emerald-500/40 shadow">
-                  ⏱️ {{ pkg.durationDays }} Días
+                <span class="text-[10px] font-bold text-emerald-300 bg-slate-950/90 backdrop-blur-md px-2 py-0.5 rounded-full border border-emerald-500/40 shadow">
+                  ⏱️ {{ getComboDurationDisplay(pkg) }} Días
                 </span>
                 <span class="text-[10px] font-bold text-sky-300 bg-slate-950/90 backdrop-blur-md px-2.5 py-0.5 rounded-full border border-sky-500/40 shadow font-mono">
-                  📱 {{ formatDevicesBadge(pkg) }}
+                  📱 {{ getComboDevicesDisplay(pkg) }}
                 </span>
               </div>
             </div>
@@ -5944,11 +6262,11 @@ const submitOrder = async () => {
                 {{ pkg.badge || '🔥 OFERTA' }}
               </span>
               <div class="flex items-center gap-1.5">
-                <span v-if="pkg.durationDays" class="text-[10px] font-mono text-emerald-300 bg-slate-900 px-2 py-0.5 rounded border border-emerald-500/30">
-                  ⏱️ {{ pkg.durationDays }} Días
+                <span class="text-[10px] font-mono text-emerald-300 bg-slate-900 px-2 py-0.5 rounded border border-emerald-500/30">
+                  ⏱️ {{ getComboDurationDisplay(pkg) }} Días
                 </span>
                 <span class="text-[10px] font-mono text-sky-300 bg-slate-900 px-2 py-0.5 rounded border border-sky-500/30 font-bold">
-                  📱 {{ formatDevicesBadge(pkg) }}
+                  📱 {{ getComboDevicesDisplay(pkg) }}
                 </span>
                 <span class="text-[11px] font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
                   {{ pkg.services.length }} {{ pkg.category === 'internet' ? 'Vías' : 'Plataformas' }}
@@ -5971,7 +6289,7 @@ const submitOrder = async () => {
               <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Cuentas Incluidas:</span>
               <div class="space-y-1.5">
                 <div 
-                  v-for="(srv, sIdx) in pkg.services" 
+                  v-for="(srv, sIdx) in (getSelectedComboOption(pkg)?.services || pkg.services)" 
                   :key="sIdx"
                   class="flex items-center justify-between text-xs bg-slate-900/60 p-2 rounded-xl border border-slate-800/60"
                 >
@@ -5988,6 +6306,30 @@ const submitOrder = async () => {
                     ${{ Number(srv.regularPrice || 0).toLocaleString('es-AR') }}
                   </span>
                 </div>
+              </div>
+            </div>
+
+            <!-- Opciones Seleccionables del Combo en Catálogo -->
+            <div v-if="getComboActiveOptions(pkg).length > 0" class="bg-slate-950/85 p-3 rounded-2xl border border-pink-500/25 space-y-2">
+              <span class="text-[10px] font-black uppercase tracking-wider text-pink-300 flex items-center gap-1">
+                <span>🎛️</span> Elegí tu opción del Combo:
+              </span>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="opt in getComboActiveOptions(pkg)"
+                  :key="opt.id"
+                  type="button"
+                  @click.stop="selectComboOption(pkg.id, opt.id)"
+                  :class="[
+                    'px-2.5 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex items-center gap-1.5',
+                    getSelectedComboOption(pkg)?.id === opt.id
+                      ? 'bg-gradient-to-r from-pink-500 to-purple-500 text-white border-pink-300 shadow'
+                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-pink-400/50 hover:text-white'
+                  ]"
+                >
+                  <span>{{ opt.label }}</span>
+                  <span class="font-mono opacity-90">${{ Number(opt.promoPrice || 0).toLocaleString('es-AR') }}</span>
+                </button>
               </div>
             </div>
 
@@ -6014,15 +6356,15 @@ const submitOrder = async () => {
               <div>
                 <span class="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Precio Promo Venta</span>
                 <div class="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-pink-400 via-rose-300 to-amber-300 font-mono">
-                  ${{ Number(pkg.promoPrice || 0).toLocaleString('es-AR') }} <span class="text-xs font-bold text-slate-400">ARS</span>
+                  ${{ getComboPromoPrice(pkg).toLocaleString('es-AR') }} <span class="text-xs font-bold text-slate-400">ARS</span>
                 </div>
-                <span v-if="pkg.originalPrice > pkg.promoPrice" class="text-[10px] text-slate-400 line-through block font-mono">
-                  Precio Lista (Antes): ${{ Number(pkg.originalPrice || 0).toLocaleString('es-AR') }} ARS
+                <span v-if="getComboOrigPrice(pkg) > getComboPromoPrice(pkg)" class="text-[10px] text-slate-400 line-through block font-mono">
+                  Precio Lista (Antes): ${{ getComboOrigPrice(pkg).toLocaleString('es-AR') }} ARS
                 </span>
               </div>
-              <div v-if="pkg.originalPrice > pkg.promoPrice" class="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-black px-2.5 py-1.5 rounded-xl text-center">
+              <div v-if="getComboOrigPrice(pkg) > getComboPromoPrice(pkg)" class="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-black px-2.5 py-1.5 rounded-xl text-center">
                 <span class="text-[9px] uppercase font-bold block text-emerald-400">Ahorro</span>
-                <span class="text-sm font-black">-{{ pkg.discountPercent || Math.round(((pkg.originalPrice - pkg.promoPrice) / pkg.originalPrice) * 100) }}%</span>
+                <span class="text-sm font-black">-{{ getComboDiscountPct(pkg) }}%</span>
               </div>
             </div>
           </div>
@@ -6033,7 +6375,7 @@ const submitOrder = async () => {
               @click="addPackageToCart(pkg)" 
               class="w-full bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-400 hover:to-pink-400 text-white font-black py-2.5 px-4 rounded-xl transition-all shadow-lg shadow-pink-500/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95 text-xs sm:text-sm"
             >
-              <span>+ Agregar Combo al Pedido</span>
+              <span>+ Agregar {{ getSelectedComboOption(pkg) ? 'Opción Elegida' : 'Combo al Pedido' }}</span>
             </button>
 
             <!-- Acciones Secundarias: Placa & WhatsApp -->
@@ -6873,6 +7215,67 @@ const submitOrder = async () => {
 
     <!-- ==================== SECCIÓN 3: CATÁLOGO DE PRODUCTOS FÍSICOS (PÁGINA DEDICADA) ==================== -->
     <div v-else-if="currentPageSection === 'physical'" id="catalogo-fisico" class="space-y-6">
+      <!-- OPCIONES DE COMBOS DESTACADOS DENTRO DEL CATÁLOGO (/catalogo) -->
+      <div v-if="isCombosNavVisible && homeFeaturedPackages.length > 0" class="bg-gradient-to-r from-purple-950/35 via-slate-900/90 to-pink-950/30 border border-pink-500/30 rounded-3xl p-4 sm:p-5 space-y-3 shadow-lg">
+        <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <span class="text-2xl">🎁</span>
+            <div>
+              <h4 class="text-sm sm:text-base font-black text-white">Opciones de Combos Streaming 4K en el Catálogo</h4>
+              <p class="text-[11px] text-slate-400">Sumá combos con descuento o armá el tuyo a medida en un clic.</p>
+            </div>
+          </div>
+          <RouterLink
+            to="/combos"
+            class="px-3.5 py-1.5 rounded-xl bg-pink-500/20 hover:bg-pink-500 text-pink-200 hover:text-white border border-pink-400/40 font-black text-xs transition shrink-0"
+          >
+            Ver Todos &amp; Armar Combo →
+          </RouterLink>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div
+            v-for="pkg in homeFeaturedPackages.slice(0, 3)"
+            :key="'cat-' + pkg.id"
+            class="bg-slate-950/85 border border-white/10 hover:border-pink-400/50 rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
+          >
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10px] font-black text-pink-300 bg-pink-500/15 px-2 py-0.5 rounded-full border border-pink-500/30">{{ pkg.badge || 'COMBO' }}</span>
+                <span class="text-[10px] font-mono text-slate-400">{{ getComboDurationDisplay(pkg) }}d · {{ getComboDevicesDisplay(pkg) }}</span>
+              </div>
+              <strong class="text-xs sm:text-sm font-black text-white block truncate">{{ pkg.title }}</strong>
+              <p class="text-[10px] text-slate-400 truncate">{{ (pkg.services || []).map(s => s.platform).join(' + ') }}</p>
+              <div v-if="getComboActiveOptions(pkg).length > 0" class="flex flex-wrap gap-1 pt-0.5">
+                <button
+                  v-for="opt in getComboActiveOptions(pkg)"
+                  :key="opt.id"
+                  type="button"
+                  @click="selectComboOption(pkg.id, opt.id)"
+                  :class="[
+                    'px-2 py-0.5 rounded-lg text-[9px] font-bold border cursor-pointer transition',
+                    getSelectedComboOption(pkg)?.id === opt.id
+                      ? 'bg-pink-500 text-white border-pink-300'
+                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                  ]"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+              <span class="text-sm font-black font-mono text-pink-300">${{ getComboPromoPrice(pkg).toLocaleString('es-AR') }} ARS</span>
+              <button
+                type="button"
+                @click="addPackageToCart(pkg)"
+                class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white font-black text-[11px] cursor-pointer"
+              >
+                + Agregar
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Mensaje cuando la Tienda Física está desactivada/pausada para visitantes -->
       <div v-if="!isPhysicalNavVisible" class="bg-gradient-to-r from-amber-950/40 via-slate-900 to-slate-950 p-8 sm:p-12 rounded-3xl border border-amber-500/30 text-center space-y-6 shadow-2xl my-6">
         <div class="w-16 h-16 mx-auto rounded-3xl bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center justify-center text-3xl shadow-lg">
@@ -9639,9 +10042,9 @@ const submitOrder = async () => {
       @close="showSharePlaqueModal = false" 
     />
 
-    <!-- POPUP INTERACTIVO OFICIAL BLACK FRIDAY 2026 STREAMEPRO -->
+    <!-- POPUP INTERACTIVO PROMOCIONAL EDITABLE STREAMEPRO -->
     <div 
-      v-if="showGamingAttentionPopup && isGamingNavVisible" 
+      v-if="showGamingAttentionPopup && (isGamingNavVisible || isCombosNavVisible)" 
       class="fixed inset-0 z-[88] flex items-center justify-center p-3 sm:p-5 bg-black/90 backdrop-blur-md animate-in fade-in duration-300 overflow-y-auto"
     >
       <div class="relative w-full max-w-lg bg-gradient-to-b from-[#0e0a24] via-[#150e33] to-[#0a071a] border-2 border-amber-500/40 rounded-3xl p-5 sm:p-6 shadow-[0_0_80px_rgba(245,158,11,0.3)] overflow-hidden my-auto text-white space-y-4">
@@ -9660,18 +10063,18 @@ const submitOrder = async () => {
           ✕
         </button>
 
-        <!-- Cabecera llamativa Black Friday -->
+        <!-- Cabecera Promocional Editable desde Admin -->
         <div class="space-y-2 pr-8">
           <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[10px] font-mono font-black tracking-wider uppercase shadow animate-pulse">
             <span>🔥</span>
-            <span>SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO</span>
+            <span>{{ adminStore.marketingCampaign?.heroPromoBadge || 'SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO' }}</span>
           </div>
 
           <h3 class="text-xl sm:text-2xl font-black text-white leading-tight tracking-tight">
-            ¡Aprovechá Precios de <span class="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-orange-400 to-pink-400">Black Friday</span> en StreamePro!
+            {{ adminStore.marketingCampaign?.promoPopupTitle || '¡Aprovechá Precios de Black Friday en StreamePro!' }}
           </h3>
           <p class="text-xs text-slate-300 leading-relaxed">
-            Activá tus títulos favoritos de <strong class="text-white">PS5 y PS4</strong>, Combos Streaming 4K y saldo digital con garantía oficial y entrega express en 60-90 minutos.
+            {{ adminStore.marketingCampaign?.promoPopupDescription || 'Activá tus títulos favoritos de PS5 y PS4, Combos Streaming 4K y saldo digital con garantía oficial y entrega express en 60-90 minutos.' }}
           </p>
         </div>
 
@@ -9683,10 +10086,10 @@ const submitOrder = async () => {
             </span>
             <div class="flex items-center gap-2">
               <span class="font-mono text-lg sm:text-xl font-black text-amber-200 tracking-wider bg-black/40 px-2.5 py-0.5 rounded border border-amber-400/30">
-                BLACKPRO
+                {{ adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BLACKPRO' }}
               </span>
               <span class="text-[10px] text-emerald-400 font-bold bg-emerald-500/20 px-1.5 py-0.5 rounded border border-emerald-400/30">
-                Hasta 60% OFF
+                {{ adminStore.marketingCampaign?.promoCouponBadge || 'Hasta 60% OFF' }}
               </span>
             </div>
           </div>
@@ -9765,17 +10168,59 @@ const submitOrder = async () => {
           </div>
         </div>
 
+        <!-- Combos Destacados en Oferta dentro del Popup -->
+        <div v-if="isCombosNavVisible && homeFeaturedPackages.length > 0" class="space-y-1.5">
+          <div class="flex items-center justify-between text-[11px] font-bold text-slate-300">
+            <span>🎁 Super Combos 4K Recomendados:</span>
+            <button type="button" @click="handlePromoPopupExplorePackages" class="text-pink-300 hover:text-white font-mono text-[10px] underline cursor-pointer">
+              Ver todos →
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div
+              v-for="pkg in homeFeaturedPackages.slice(0, 2)"
+              :key="'pop-pkg-' + pkg.id"
+              @click="addPackageToCart(pkg); showGamingAttentionPopup = false"
+              class="bg-slate-950/90 border border-pink-500/25 hover:border-pink-400/70 rounded-2xl p-2.5 flex flex-col justify-between cursor-pointer transition hover:scale-[1.01]"
+            >
+              <div>
+                <div class="flex items-center justify-between gap-1 mb-1">
+                  <span class="text-[8px] font-mono font-black px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-200 border border-pink-500/30">{{ pkg.badge || 'COMBO' }}</span>
+                  <span class="text-[9px] text-slate-400 font-mono">{{ getComboDurationDisplay(pkg) }}d</span>
+                </div>
+                <span class="text-[11px] font-black text-white line-clamp-1 block">{{ pkg.title }}</span>
+                <span class="text-[9px] text-slate-400 line-clamp-1 block">{{ (pkg.services || []).map(s => s.platform).join(' + ') }}</span>
+              </div>
+              <div class="flex items-center justify-between mt-1.5 pt-1 border-t border-white/10">
+                <span class="text-xs font-black font-mono text-pink-300">${{ getComboPromoPrice(pkg).toLocaleString('es-AR') }}</span>
+                <span class="text-[9px] font-black text-emerald-300">+ Carrito</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Botonera de Acción Principal -->
         <div class="space-y-2 pt-1">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <!-- Botón 1: Explorar Catálogo Gamer con Descuento -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <!-- Botón 1: Explorar Catálogo Principal -->
             <button 
               type="button" 
               @click="handleGamingPopupExplore"
               class="w-full py-3 px-3 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-pink-500 hover:from-amber-300 hover:to-pink-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-amber-500/25 transition active:scale-95 cursor-pointer"
             >
               <span>🔥</span>
-              <span>Ver Catálogo Black Friday</span>
+              <span>{{ adminStore.marketingCampaign?.promoPopupCtaLabel || 'Ver Catálogo' }}</span>
+            </button>
+
+            <!-- Botón Combos -->
+            <button
+              v-if="isCombosNavVisible"
+              type="button"
+              @click="handlePromoPopupExplorePackages"
+              class="w-full py-3 px-3 rounded-2xl bg-gradient-to-r from-purple-500 to-pink-500 hover:brightness-110 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-pink-500/25 transition active:scale-95 cursor-pointer"
+            >
+              <span>🎁</span>
+              <span>Ver Combos</span>
             </button>
 
             <!-- Botón 2: Pedir por WhatsApp Directo con Cupón -->

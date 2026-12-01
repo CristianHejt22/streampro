@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { parseArgentinePrice } from '../utils/pricing'
 import { computePromoDiscountBreakdown } from '../utils/marketing'
-import { parseComboDevices, formatComboDevicesLabel } from '../services/officialCombosData'
+import { parseComboDevices, formatComboDevicesLabel, calculateCustomComboQuote } from '../services/officialCombosData'
 
 const CART_STORAGE_KEY = 'streamepro_cart_v1'
 
@@ -124,12 +124,34 @@ export const useCartStore = defineStore('cart', {
             changed = true
           }
         } else if (item.itemType === 'package') {
-          const pkg = (adminStore.computedPackages || adminStore.packages || []).find(p => p.id === item.id)
-          if (pkg && pkg.promoPrice && pkg.promoPrice !== item.clientPrice) {
-            item.clientPrice = pkg.promoPrice
-            item.providerCost = pkg.providerCost
-            item.resellerProfit = pkg.resellerProfit
-            changed = true
+          if (item.isCustomCombo && Array.isArray(item.customSelections) && item.customSelections.length >= 2) {
+            const refreshedQuote = calculateCustomComboQuote(
+              item.customSelections,
+              item.durationDays || 30,
+              adminStore.pricingCatalog || {}
+            )
+            if (refreshedQuote.promoPrice && refreshedQuote.promoPrice !== item.clientPrice) {
+              item.clientPrice = refreshedQuote.promoPrice
+              item.providerCost = refreshedQuote.providerCost
+              item.resellerProfit = refreshedQuote.resellerProfit
+              changed = true
+            }
+          } else {
+            const pkg = (adminStore.computedPackages || adminStore.packages || []).find(p => p.id === item.id)
+            if (pkg) {
+              const opt = item.selectedOptionId && Array.isArray(pkg.options)
+                ? pkg.options.find(o => o.id === item.selectedOptionId)
+                : null
+              const targetPrice = opt ? opt.promoPrice : pkg.promoPrice
+              const targetCost = opt ? opt.providerCost : pkg.providerCost
+              const targetProfit = opt ? opt.resellerProfit : pkg.resellerProfit
+              if (targetPrice && targetPrice !== item.clientPrice) {
+                item.clientPrice = targetPrice
+                item.providerCost = targetCost
+                item.resellerProfit = targetProfit
+                changed = true
+              }
+            }
           }
         } else if (item.itemType === 'gaming') {
           const game = (adminStore.processedGamingProducts || []).find(g => g.id === item.id || g.id === item.gameId)
@@ -237,33 +259,59 @@ export const useCartStore = defineStore('cart', {
       }
       this.persistCart()
     },
-    // AGREGAR PAQUETE / COMBO PROMOCIONAL
-    addPackageItem(pkg) {
-      const existing = this.items.find(i => i.id === pkg.id && i.itemType === 'package')
+    // AGREGAR PAQUETE / COMBO PROMOCIONAL (CON SOPORTE DE OPCIONES / VARIANTES Y COMBOS A MEDIDA)
+    addPackageItem(pkg, selectedOption = null) {
+      const resolvedOption = selectedOption && (selectedOption.id || selectedOption.label)
+        ? selectedOption
+        : null
+      const optionId = resolvedOption ? String(resolvedOption.id || '') : ''
+      const cartItemKey = optionId ? `pkg_${pkg.id}_${optionId}` : `pkg_${pkg.id}`
+
+      const existing = this.items.find(i =>
+        (i.cartItemKey ? i.cartItemKey === cartItemKey : (!optionId && i.id === pkg.id)) &&
+        i.itemType === 'package'
+      )
       if (existing) {
         existing.quantity++
       } else {
-        const deviceCount = parseComboDevices(pkg)
+        const effectiveServices = (Array.isArray(resolvedOption?.services) && resolvedOption.services.length > 0)
+          ? resolvedOption.services
+          : (pkg.services || [])
+        const deviceCount = resolvedOption
+          ? Math.max(1, parseInt(resolvedOption.devices || pkg.devices || '1', 10) || 1)
+          : parseComboDevices(pkg)
+        const durationDays = String(resolvedOption?.durationDays || pkg.durationDays || '30')
         const devicesLabel = formatComboDevicesLabel(deviceCount)
-        const allProfiles = pkg.services.flatMap(s => 
+        const allProfiles = effectiveServices.flatMap(s => 
           Array.from({ length: s.units || 1 }, (_, idx) => ({
             name: `PERFIL ${idx + 1} - ${s.platform}`
           }))
         )
+        const optionSuffix = resolvedOption ? ` · ${resolvedOption.label}` : ''
+        const clientPrice = Number(resolvedOption?.promoPrice ?? pkg.promoPrice ?? 0)
+        const providerCost = Number(resolvedOption?.providerCost ?? pkg.providerCost ?? 0)
+        const resellerProfit = Number(resolvedOption?.resellerProfit ?? pkg.resellerProfit ?? 0)
 
         this.items.push({
+          cartItemKey,
           id: pkg.id,
-          name: pkg.title,
-          platform: pkg.services.map(s => s.platform).join(' + '),
-          category: 'Combo Especial',
-          planKey: 'combo_bundle',
-          planLabel: `${pkg.services.map(s => s.platform).join(' + ')} · ${devicesLabel}`,
+          name: `${pkg.title}${optionSuffix}`,
+          baseTitle: pkg.title,
+          selectedOptionId: optionId,
+          selectedOptionLabel: resolvedOption?.label || '',
+          isCustomCombo: Boolean(pkg.isCustomCombo),
+          customSelections: Array.isArray(pkg.customSelections) ? pkg.customSelections : undefined,
+          durationDays,
+          platform: effectiveServices.map(s => s.platform).join(' + '),
+          category: pkg.isCustomCombo ? 'Combo a Medida' : 'Combo Especial',
+          planKey: optionId ? `combo_${optionId}` : 'combo_bundle',
+          planLabel: `${effectiveServices.map(s => s.platform).join(' + ')} · ${devicesLabel} · ${durationDays} Días${resolvedOption ? ` (${resolvedOption.label})` : ''}`,
           devices: deviceCount,
           devicesLabel: devicesLabel,
           units: deviceCount,
-          clientPrice: pkg.promoPrice,
-          providerCost: pkg.providerCost,
-          resellerProfit: pkg.resellerProfit,
+          clientPrice,
+          providerCost,
+          resellerProfit,
           profiles: allProfiles,
           quantity: 1,
           itemType: 'package',

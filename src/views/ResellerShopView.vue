@@ -24,6 +24,36 @@ const showPlanModal = ref(false)
 const showCartDrawer = ref(false)
 const showPaymentInfo = ref(false)
 const gamingLicenseMode = ref({}) // gameId -> 'primary' | 'secondary'
+const selectedComboOptionId = ref({})
+
+const getComboActiveOptions = (combo) => {
+  if (!combo || !Array.isArray(combo.options)) return []
+  return combo.options.filter(o => o && o.active !== false)
+}
+
+const getSelectedComboOption = (combo) => {
+  const opts = getComboActiveOptions(combo)
+  if (opts.length === 0) return null
+  const chosenId = selectedComboOptionId.value[combo.id]
+  return opts.find(o => o.id === chosenId) || opts[0]
+}
+
+const selectComboOption = (comboId, optionId) => {
+  selectedComboOptionId.value = {
+    ...selectedComboOptionId.value,
+    [comboId]: optionId
+  }
+}
+
+const getComboPromoPrice = (combo) => {
+  const opt = getSelectedComboOption(combo)
+  return Number((opt ? opt.promoPrice : combo?.promoPrice) || 0)
+}
+
+const getComboOrigPrice = (combo) => {
+  const opt = getSelectedComboOption(combo)
+  return Number((opt ? opt.originalPrice : combo?.originalPrice) || 0)
+}
 
 // Datos del cliente para finalizar pedido
 const customerName = ref('')
@@ -219,10 +249,15 @@ const buyStreamingWhatsApp = (prod, planKey = null) => {
 
 const buyComboWhatsApp = (combo) => {
   const storeTitle = shopConfig.value.storeName || 'tu tienda'
+  const opt = getSelectedComboOption(combo)
+  const promo = getComboPromoPrice(combo)
+  const optLine = opt ? `• Opción elegida: *${opt.label}*\n` : ''
+  const servicesList = (opt?.services || combo.services || []).map(s => s.platform).join(', ')
   const text = `Hola! Te contacto desde tu tienda *${storeTitle}* en StreamePro.\n\n` +
     `Quiero pedir el *${combo.title}*:\n` +
-    `• Precio promocional: *$${Number(combo.promoPrice || 0).toLocaleString()} ARS*\n` +
-    `• Incluye: ${combo.services.map(s => s.platform).join(', ')}\n\n` +
+    optLine +
+    `• Precio promocional: *$${promo.toLocaleString()} ARS*\n` +
+    `• Incluye: ${servicesList}\n\n` +
     `¿Me confirmas disponibilidad para transferir?`
   window.open(getDistributorWhatsAppUrl(text), '_blank')
 }
@@ -653,22 +688,42 @@ const shareShopLink = () => {
                 </h4>
 
                 <div class="flex flex-wrap gap-1.5 py-1">
-                  <span v-for="(s, sIdx) in combo.services" :key="sIdx" class="bg-slate-950 px-2.5 py-1 rounded-xl text-xs font-bold text-white border border-pink-500/20">
+                  <span v-for="(s, sIdx) in (getSelectedComboOption(combo)?.services || combo.services)" :key="sIdx" class="bg-slate-950 px-2.5 py-1 rounded-xl text-xs font-bold text-white border border-pink-500/20">
                     {{ s.platform }}
                   </span>
                 </div>
 
+                <div v-if="getComboActiveOptions(combo).length > 0" class="bg-slate-950/85 p-2.5 rounded-2xl border border-pink-500/25 space-y-1.5">
+                  <span class="text-[10px] font-black uppercase tracking-wider text-pink-300 block">🎛️ Elegí tu opción:</span>
+                  <div class="flex flex-wrap gap-1.5">
+                    <button
+                      v-for="opt in getComboActiveOptions(combo)"
+                      :key="opt.id"
+                      type="button"
+                      @click="selectComboOption(combo.id, opt.id)"
+                      :class="[
+                        'px-2 py-1 rounded-lg text-[10px] font-black border transition cursor-pointer',
+                        getSelectedComboOption(combo)?.id === opt.id
+                          ? 'bg-pink-500 text-white border-pink-300 shadow'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                      ]"
+                    >
+                      {{ opt.label }} · ${{ Number(opt.promoPrice || 0).toLocaleString() }}
+                    </button>
+                  </div>
+                </div>
+
                 <div class="bg-gradient-to-r from-slate-950 to-pink-950/20 p-3 rounded-2xl border border-pink-500/20 flex items-center justify-between">
                   <div>
-                    <span v-if="combo.originalPrice > combo.promoPrice" class="text-[10px] text-slate-400 line-through block">
-                      ${{ combo.originalPrice.toLocaleString() }} ARS
+                    <span v-if="getComboOrigPrice(combo) > getComboPromoPrice(combo)" class="text-[10px] text-slate-400 line-through block">
+                      ${{ getComboOrigPrice(combo).toLocaleString() }} ARS
                     </span>
                     <span class="text-xl font-black font-mono text-pink-400">
-                      ${{ combo.promoPrice.toLocaleString() }} <span class="text-[10px] text-slate-400">ARS</span>
+                      ${{ getComboPromoPrice(combo).toLocaleString() }} <span class="text-[10px] text-slate-400">ARS</span>
                     </span>
                   </div>
-                  <div v-if="combo.originalPrice > combo.promoPrice" class="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-black px-2 py-0.5 rounded-lg">
-                    Ahorro ${{ (combo.originalPrice - combo.promoPrice).toLocaleString() }}
+                  <div v-if="getComboOrigPrice(combo) > getComboPromoPrice(combo)" class="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-black px-2 py-0.5 rounded-lg">
+                    Ahorro ${{ (getComboOrigPrice(combo) - getComboPromoPrice(combo)).toLocaleString() }}
                   </div>
                 </div>
               </div>

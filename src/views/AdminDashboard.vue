@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
+import { ref, computed, watch, onMounted, nextTick, defineAsyncComponent } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAdminStore, useResellerStore, isPackageOrder, isGamingOrder } from '../store/admin'
 import { useToastStore } from '../store/toast'
@@ -7,7 +7,7 @@ import { loadDb, DB_KEYS, generateSecurePassword, exportDatabaseBackup, importDa
 import { getDatabaseHealthStatus, applyPristineDatabase } from '../services/cleanDatabaseSeed'
 import { testFirebaseConnection } from '../services/firebase'
 import { parseGamingTextList, matchGamingListWithCatalog, smartSearchGamingMatch, resolveOfficialGameImage } from '../services/gamingListParser'
-import { parseComboDevices, formatComboDevicesLabel } from '../services/officialCombosData'
+import { parseComboDevices, formatComboDevicesLabel, normalizeComboOptions, generateDefaultComboOptions } from '../services/officialCombosData'
 const FlyerGeneratorModal = defineAsyncComponent(() => import('../components/FlyerGeneratorModal.vue'))
 const SharePlaqueModal = defineAsyncComponent(() => import('../components/SharePlaqueModal.vue'))
 const ReceiptViewerModal = defineAsyncComponent(() => import('../components/ReceiptViewerModal.vue'))
@@ -273,6 +273,17 @@ const handleSaveEditedInventory = () => {
 // Pestañas del Panel de Proveedor
 const adminTab = ref('inventory') // 'inventory' | 'orders' | 'renewals' | 'resellers' | 'bank'
 const adminCategoryFilter = ref('all') // 'all' | 'catalogs' | 'orders' | 'marketing' | 'finance'
+const marketingInitialSubTab = ref('')
+const catalogAdminSubTab = ref('platforms') // 'platforms' | 'combos'
+
+const openPromoTextPanel = () => {
+  adminCategoryFilter.value = 'all'
+  adminTab.value = 'marketing'
+  marketingInitialSubTab.value = ''
+  nextTick(() => {
+    marketingInitialSubTab.value = 'campaign'
+  })
+}
 
 const adminCategoryTabs = {
   catalogs: ['inventory', 'catalog', 'packages', 'gaming', 'physical'],
@@ -4935,6 +4946,19 @@ const submitUpdatePackage = () => {
     ? editingPackageForm.value.highlights.split('\n').map(h => h.trim()).filter(Boolean)
     : []
 
+  const normalizedOptions = normalizeComboOptions(
+    { ...editingPackageForm.value, options: editingPackageOptions.value },
+    {
+      promoPrice: promo,
+      originalPrice: orig,
+      providerCost: cost,
+      resellerCost: resCost,
+      resellerProfit: resProfit,
+      devices: String(editingPackageForm.value.devices || '1'),
+      durationDays: editingPackageForm.value.durationDays || '30'
+    }
+  )
+
   const res = adminStore.updatePackage(editingPackageForm.value.id, {
     title: editingPackageForm.value.title.trim(),
     category: editingPackageForm.value.category,
@@ -4953,6 +4977,7 @@ const submitUpdatePackage = () => {
     image: editingPackageForm.value.image.trim(),
     active: editingPackageForm.value.active,
     services: editingPackageForm.value.services,
+    options: normalizedOptions,
     highlights: hArr,
     notes: (editingPackageForm.value.notes || '').trim(),
     deliveryBadge: (editingPackageForm.value.deliveryBadge || '').trim()
@@ -5169,6 +5194,124 @@ watch(() => newPackageForm.value.selectedServices, () => {
   }
 }, { deep: true, immediate: true })
 
+// ==========================================
+// OPCIONES / VARIANTES DE COMBOS EN CATÁLOGO
+// ==========================================
+const newPackageOptions = ref([])
+const editingPackageOptions = ref([])
+const catalogComboSearchQuery = ref('')
+
+watch(
+  () => [showEditPackageModal.value, editingPackageForm.value?.id],
+  ([isOpen, pkgId]) => {
+    if (isOpen && pkgId) {
+      const livePkg = (adminStore.computedPackages || adminStore.packages || []).find(p => p.id === pkgId)
+      editingPackageOptions.value = Array.isArray(livePkg?.options)
+        ? JSON.parse(JSON.stringify(livePkg.options))
+        : []
+    }
+  }
+)
+
+const buildBlankComboOption = (baseRef = {}) => {
+  const basePromo = Math.max(0, Number(baseRef.promoPrice || 0))
+  const baseOrig = Math.max(basePromo, Number(baseRef.originalPrice || basePromo))
+  const baseCost = Math.max(0, Number(baseRef.providerCost || 0))
+  const baseResCost = Math.max(baseCost, Number(baseRef.resellerCost || Math.round(baseCost + (basePromo - baseCost) * 0.63)))
+  return {
+    id: `opt-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+    label: '2 Dispositivos · 30 Días',
+    badge: 'Doble Pantalla',
+    devices: '2',
+    durationDays: String(baseRef.durationDays || '30'),
+    promoPrice: Math.round((basePromo * 1.85) / 50) * 50,
+    originalPrice: Math.round((baseOrig * 2) / 50) * 50,
+    providerCost: Math.round((baseCost * 1.85) / 50) * 50,
+    resellerCost: Math.round((baseResCost * 1.85) / 50) * 50,
+    resellerProfit: Math.max(0, Math.round(((basePromo - baseResCost) * 1.85) / 50) * 50),
+    active: true
+  }
+}
+
+const addPackageOptionRow = (target = 'edit') => {
+  if (target === 'new') {
+    newPackageOptions.value.push(buildBlankComboOption({
+      promoPrice: Number(newPackageForm.value.promoPrice) || packageCalculation.value.promo,
+      originalPrice: packageCalculation.value.totalRegular,
+      providerCost: packageCalculation.value.totalCost,
+      resellerCost: packageCalculation.value.resellerCost,
+      durationDays: newPackageForm.value.durationDays
+    }))
+  } else {
+    editingPackageOptions.value.push(buildBlankComboOption(editingPackageForm.value))
+  }
+}
+
+const removePackageOptionRow = (target = 'edit', idx = 0) => {
+  if (target === 'new') {
+    newPackageOptions.value.splice(idx, 1)
+  } else {
+    editingPackageOptions.value.splice(idx, 1)
+  }
+}
+
+const generatePresetComboOptionsForTarget = (target = 'edit') => {
+  if (target === 'new') {
+    newPackageOptions.value = generateDefaultComboOptions({
+      devices: newPackageForm.value.devices || '1',
+      durationDays: newPackageForm.value.durationDays || '30',
+      promoPrice: Number(newPackageForm.value.promoPrice) || packageCalculation.value.promo,
+      originalPrice: packageCalculation.value.totalRegular,
+      providerCost: packageCalculation.value.totalCost,
+      resellerCost: packageCalculation.value.resellerCost
+    })
+  } else {
+    editingPackageOptions.value = generateDefaultComboOptions(editingPackageForm.value)
+  }
+  toast.add('⚡ 3 opciones estándar generadas (1d/2d/60d). Podés ajustar cada precio.', 'success')
+}
+
+const syncOptionProfitOnEdit = (opt) => {
+  const promo = Number(opt.promoPrice || 0)
+  const resCost = Number(opt.resellerCost || opt.providerCost || 0)
+  opt.resellerProfit = Math.max(0, promo - resCost)
+}
+
+const filteredCatalogCombos = computed(() => {
+  const list = adminStore.computedPackages || adminStore.packages || []
+  const q = catalogComboSearchQuery.value.trim().toLowerCase()
+  if (!q) return list
+  return list.filter(p =>
+    (p.title || '').toLowerCase().includes(q) ||
+    (p.id || '').toLowerCase().includes(q) ||
+    (p.services || []).some(s => String(s.platform || s).toLowerCase().includes(q))
+  )
+})
+
+const quickGenerateOptionsForCombo = (pkg) => {
+  const generated = generateDefaultComboOptions(pkg)
+  adminStore.updatePackage(pkg.id, { options: generated })
+  toast.add(`✓ Opciones agregadas al combo "${pkg.title}" en el catálogo`, 'success')
+}
+
+const quickGenerateOptionsAllMissingCombos = () => {
+  const list = adminStore.computedPackages || adminStore.packages || []
+  let updated = 0
+  list.forEach(pkg => {
+    if (!Array.isArray(pkg.options) || pkg.options.length === 0) {
+      const generated = generateDefaultComboOptions(pkg)
+      adminStore.updatePackage(pkg.id, { options: generated })
+      updated++
+    }
+  })
+  toast.add(
+    updated > 0
+      ? `⚡ Se generaron opciones seleccionables en ${updated} combos del catálogo`
+      : 'Todos los combos ya tienen opciones configuradas.',
+    updated > 0 ? 'success' : 'info'
+  )
+}
+
 const submitCreatePackage = () => {
   if (!newPackageForm.value.title.trim()) {
     toast.add('Ingresa un título para el paquete o combo', 'error')
@@ -5189,6 +5332,18 @@ const submitCreatePackage = () => {
     }
   })
 
+  const normalizedOptions = normalizeComboOptions(
+    { options: newPackageOptions.value },
+    {
+      promoPrice: Number(newPackageForm.value.promoPrice) || packageCalculation.value.promo,
+      originalPrice: packageCalculation.value.totalRegular,
+      providerCost: packageCalculation.value.totalCost,
+      resellerCost: packageCalculation.value.resellerCost,
+      devices: String(newPackageForm.value.devices || '1'),
+      durationDays: newPackageForm.value.durationDays || '30'
+    }
+  )
+
   const res = adminStore.createPackage({
     title: newPackageForm.value.title.trim(),
     category: newPackageForm.value.category || 'streaming',
@@ -5199,6 +5354,7 @@ const submitCreatePackage = () => {
     isManualDevices: true,
     image: newPackageForm.value.image.trim(),
     services: servicesFormatted,
+    options: normalizedOptions,
     providerCost: packageCalculation.value.totalCost,
     platformProfit: packageCalculation.value.platformProfit,
     resellerCost: packageCalculation.value.resellerCost,
@@ -5212,6 +5368,7 @@ const submitCreatePackage = () => {
 
   if (res.success) {
     toast.add(`¡Paquete oficial "${res.package.title}" publicado con éxito!`, 'success')
+    newPackageOptions.value = []
     newPackageForm.value = {
       title: '',
       category: 'streaming',
@@ -5522,6 +5679,15 @@ const deletePackageItem = (pkgId) => {
           :title="adminStore.isPhysicalStoreVisible ? 'Desactivar tienda de productos físicos en el catálogo y menú' : 'Activar tienda de productos físicos en el catálogo y menú'"
         >
           <span>{{ adminStore.isPhysicalStoreVisible ? '📦 Físicos en Catálogo: ACTIVA' : '📦 Físicos en Catálogo: DESACTIVADA' }}</span>
+        </button>
+        <button 
+          type="button" 
+          @click="openPromoTextPanel"
+          class="bg-gradient-to-r from-amber-500/25 via-rose-500/20 to-pink-500/25 hover:from-amber-500/40 hover:to-pink-500/40 text-amber-200 hover:text-white font-black text-xs px-3.5 py-2.5 rounded-xl border border-amber-400/50 transition flex items-center gap-1.5 cursor-pointer shadow"
+          title="Editar el texto de la cinta animada superior (px-bf-cinta), hero y popup de promoción"
+        >
+          <span>📢</span>
+          <span>Texto de Promoción</span>
         </button>
         <button 
           @click="handleForceRefreshEntireWeb" 
@@ -8470,22 +8636,168 @@ const deletePackageItem = (pkgId) => {
       <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-4 border-b border-slate-800">
         <div>
           <div class="flex items-center gap-2">
-            <h2 class="text-2xl font-black text-white">Catálogo de Productos Virtuales & Planes</h2>
+            <h2 class="text-2xl font-black text-white">Catálogo de Productos Virtuales &amp; Planes</h2>
             <span class="text-xs font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 px-2 py-0.5 rounded">
               BASE DE DATOS EN VIVO
             </span>
           </div>
-          <p class="text-xs text-slate-400">Edita los costos mayoristas, ganancias de revendedores y precios al cliente de cada suscripción virtual.</p>
+          <p class="text-xs text-slate-400">Edita suscripciones individuales, planes y las opciones seleccionables de Combos en el catálogo.</p>
         </div>
-        <button 
-          @click="showAddPlatformModal = true"
-          class="bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs px-5 py-2.5 rounded-xl transition-all shadow flex items-center gap-2"
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            @click="catalogAdminSubTab = 'combos'"
+            :class="[
+              'font-black text-xs px-4 py-2.5 rounded-xl transition-all border flex items-center gap-2 cursor-pointer',
+              catalogAdminSubTab === 'combos'
+                ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white border-pink-400 shadow-lg'
+                : 'bg-pink-500/15 hover:bg-pink-500/25 text-pink-200 border-pink-500/30'
+            ]"
+          >
+            <span>🎁</span>
+            <span>Opciones de Combos ({{ adminStore.packages.length }})</span>
+          </button>
+          <button 
+            type="button"
+            @click="showAddPlatformModal = true"
+            class="bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs px-5 py-2.5 rounded-xl transition-all shadow flex items-center gap-2 cursor-pointer"
+          >
+            <span>+ Agregar Nueva Plataforma</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Selector de Vista dentro del Catálogo: Suscripciones vs Opciones de Combos -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            @click="catalogAdminSubTab = 'platforms'"
+            :class="[
+              'px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5',
+              catalogAdminSubTab === 'platforms'
+                ? 'bg-cyan-400 text-slate-950 shadow'
+                : 'bg-slate-950 text-slate-300 hover:text-white border border-slate-800'
+            ]"
+          >
+            <span>🎬 Suscripciones &amp; Planes ({{ Object.keys(adminStore.pricingCatalog || {}).length }})</span>
+          </button>
+          <button
+            type="button"
+            @click="catalogAdminSubTab = 'combos'"
+            :class="[
+              'px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5',
+              catalogAdminSubTab === 'combos'
+                ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow'
+                : 'bg-slate-950 text-slate-300 hover:text-white border border-slate-800'
+            ]"
+          >
+            <span>🎁 Opciones de Combos en Catálogo ({{ (adminStore.computedPackages || adminStore.packages || []).filter(p => Array.isArray(p.options) && p.options.length > 0).length }}/{{ adminStore.packages.length }} con opciones)</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          @click="openPromoTextPanel"
+          class="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-bold cursor-pointer"
         >
-          <span>+ Agregar Nueva Plataforma</span>
+          📢 Editar Texto de Promoción
         </button>
       </div>
 
+      <!-- SUB-VISTA CATÁLOGO: OPCIONES DE COMBOS -->
+      <div v-if="catalogAdminSubTab === 'combos'" class="space-y-4">
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3.5 bg-[#020617] rounded-2xl border border-pink-500/30">
+          <div class="relative flex-1">
+            <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs">🔍</span>
+            <input
+              v-model="catalogComboSearchQuery"
+              type="text"
+              placeholder="Buscar combo por nombre, SKU o plataforma incluida..."
+              class="w-full bg-slate-900 border border-slate-800 rounded-xl pl-8 pr-8 py-2 text-white text-xs placeholder:text-slate-500 focus:outline-none focus:border-pink-400"
+            >
+            <button v-if="catalogComboSearchQuery" type="button" @click="catalogComboSearchQuery = ''" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs">✕</button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              @click="quickGenerateOptionsAllMissingCombos"
+              class="px-3.5 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-400/40 font-black text-xs transition cursor-pointer"
+              title="Genera opciones estándar (1d/2d/60d) en todos los combos que aún no tienen variantes"
+            >
+              ⚡ Auto-Generar Opciones Faltantes
+            </button>
+            <button
+              type="button"
+              @click="adminTab = 'packages'"
+              class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:brightness-110 text-white font-black text-xs transition cursor-pointer"
+            >
+              + Armar Nuevo Combo
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          <div
+            v-for="pkg in filteredCatalogCombos"
+            :key="pkg.id"
+            class="bg-[#020617] rounded-2xl border border-slate-800 hover:border-pink-500/40 p-5 space-y-3 shadow-xl transition"
+          >
+            <div class="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-pink-500/20 text-pink-300 border border-pink-500/30">{{ pkg.id }}</span>
+                  <strong class="text-white font-black text-base">{{ pkg.title }}</strong>
+                  <span class="text-[10px] font-mono text-slate-400">Base: ${{ Number(pkg.promoPrice || 0).toLocaleString() }} ARS</span>
+                </div>
+                <p class="text-[11px] text-slate-400">{{ (pkg.services || []).map(s => s.platform).join(' + ') }}</p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  @click="quickGenerateOptionsForCombo(pkg)"
+                  class="px-2.5 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/30 text-[11px] font-bold transition cursor-pointer"
+                  title="Generar automáticamente 3 opciones (1d 30d, 2d 30d, 1d 60d)"
+                >
+                  ⚡ Auto
+                </button>
+                <button
+                  type="button"
+                  @click="openEditPackageModal(pkg)"
+                  class="px-3 py-1.5 rounded-xl bg-pink-500/20 hover:bg-pink-500 text-pink-200 hover:text-white border border-pink-500/30 text-xs font-black transition cursor-pointer"
+                >
+                  ✏️ + Opciones
+                </button>
+              </div>
+            </div>
+
+            <div v-if="Array.isArray(pkg.options) && pkg.options.length > 0" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div
+                v-for="(opt, oIdx) in pkg.options"
+                :key="opt.id || oIdx"
+                class="bg-slate-950 p-2.5 rounded-xl border border-pink-500/25 flex items-center justify-between gap-2 text-xs"
+              >
+                <div class="min-w-0">
+                  <span class="font-bold text-white block truncate">{{ opt.label }}</span>
+                  <span class="text-[10px] font-mono text-slate-400">{{ opt.devicesLabel || `${opt.devices || 1}d` }} · {{ opt.durationDays || 30 }}d</span>
+                </div>
+                <div class="text-right font-mono shrink-0">
+                  <span class="text-pink-300 font-black block">${{ Number(opt.promoPrice || 0).toLocaleString() }}</span>
+                  <span class="text-[9px] text-emerald-400">Rev: +${{ Number(opt.resellerProfit || 0).toLocaleString() }}</span>
+                </div>
+              </div>
+            </div>
+            <div v-else class="text-[11px] text-slate-500 italic bg-slate-950/70 border border-dashed border-slate-800 rounded-xl p-2.5 flex items-center justify-between">
+              <span>Sin opciones extra (usa precio único base).</span>
+              <button type="button" @click="openEditPackageModal(pkg)" class="text-pink-400 hover:text-pink-300 font-bold not-italic cursor-pointer">
+                + Agregar opciones
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Barra de Búsqueda Rápida de Plataformas en Catálogo -->
+      <div v-if="catalogAdminSubTab === 'platforms'" class="space-y-6">
       <div class="flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 bg-[#020617] rounded-2xl border border-slate-800">
         <div class="relative flex-1 w-full sm:w-auto">
           <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs">🔍</span>
@@ -8605,6 +8917,7 @@ const deletePackageItem = (pkgId) => {
             </div>
           </div>
         </div>
+      </div>
       </div>
     </div>
 
@@ -10231,6 +10544,66 @@ const deletePackageItem = (pkgId) => {
           </div>
         </div>
 
+        <!-- OPCIONES / VARIANTES SELECCIONABLES DEL COMBO EN CATÁLOGO -->
+        <div class="bg-slate-950/90 p-4 rounded-2xl border border-pink-500/30 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <span class="text-xs uppercase font-black text-pink-300 tracking-wider flex items-center gap-1.5">
+                <span>🎛️</span> Opciones de Combo en el Catálogo (Opcional)
+              </span>
+              <p class="text-[11px] text-slate-400">Agregá variantes (ej. 1 Dispositivo · 30d, 2 Dispositivos · 30d, 60 Días) para que el cliente elija en tienda.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                @click="generatePresetComboOptionsForTarget('new')"
+                class="px-3 py-1.5 rounded-xl bg-purple-600/20 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/40 text-xs font-bold cursor-pointer transition"
+              >
+                ⚡ Auto-Opciones (1d/2d/60d)
+              </button>
+              <button
+                type="button"
+                @click="addPackageOptionRow('new')"
+                class="px-3 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-black cursor-pointer transition shadow"
+              >
+                + Agregar Opción
+              </button>
+            </div>
+          </div>
+
+          <div v-if="newPackageOptions.length > 0" class="space-y-2">
+            <div
+              v-for="(opt, oIdx) in newPackageOptions"
+              :key="opt.id || oIdx"
+              class="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end bg-slate-900/90 p-2.5 rounded-xl border border-slate-800 text-xs"
+            >
+              <div class="col-span-2">
+                <label class="text-[9px] uppercase text-slate-400 block mb-0.5">Etiqueta (ej: 2 Dispositivos · 30d)</label>
+                <input v-model="opt.label" type="text" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-1.5 text-white font-bold">
+              </div>
+              <div>
+                <label class="text-[9px] uppercase text-slate-400 block mb-0.5">Disp.</label>
+                <input v-model="opt.devices" type="number" min="1" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-1.5 text-sky-300 font-mono">
+              </div>
+              <div>
+                <label class="text-[9px] uppercase text-slate-400 block mb-0.5">Días</label>
+                <input v-model="opt.durationDays" type="number" min="1" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-1.5 text-emerald-300 font-mono">
+              </div>
+              <div>
+                <label class="text-[9px] uppercase text-slate-400 block mb-0.5">Prov ($)</label>
+                <input v-model.number="opt.providerCost" type="number" step="50" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-1.5 text-slate-200 font-mono">
+              </div>
+              <div>
+                <label class="text-[9px] uppercase text-pink-300 block mb-0.5">Promo ($)</label>
+                <input v-model.number="opt.promoPrice" @input="syncOptionProfitOnEdit(opt)" type="number" step="50" class="w-full bg-slate-950 border border-pink-500/40 rounded-lg p-1.5 text-pink-300 font-black font-mono">
+              </div>
+              <div class="flex items-center justify-end gap-1">
+                <button type="button" @click="removePackageOptionRow('new', oIdx)" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/30 font-bold cursor-pointer">✕</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="flex justify-end pt-2">
           <button 
             type="submit" 
@@ -10393,6 +10766,15 @@ const deletePackageItem = (pkgId) => {
                       <span class="font-mono font-black text-emerald-400">+${{ Number(pkg.resellerProfit || 0).toLocaleString() }}</span>
                     </div>
                   </div>
+                </div>
+                <div v-if="Array.isArray(pkg.options) && pkg.options.length > 0" class="flex flex-wrap gap-1 pt-1">
+                  <span
+                    v-for="(opt, oIdx) in pkg.options"
+                    :key="opt.id || oIdx"
+                    class="text-[10px] font-mono px-2 py-0.5 rounded-lg bg-pink-500/15 text-pink-200 border border-pink-500/30"
+                  >
+                    🎛️ {{ opt.label }} · ${{ Number(opt.promoPrice || 0).toLocaleString() }}
+                  </span>
                 </div>
               </div>
 
@@ -14767,6 +15149,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
     <!-- PESTAÑA: MARKETING HUB, SORTEOS & USUARIOS DESCUENTO -->
     <AdminMarketingHub
       v-if="adminTab === 'marketing'"
+      :initial-sub-tab="marketingInitialSubTab"
       @open-plaque="openAdminHubPlaque"
       @open-flyer="(payload) => { flyerInitialProduct = payload; showFlyerModal = true }"
     />
@@ -16890,6 +17273,72 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
                 class="w-full bg-slate-950 border border-slate-800 rounded-xl p-2 text-xs text-slate-400 font-mono outline-none"
               >
             </div>
+          </div>
+
+          <!-- Opciones / Variantes Seleccionables del Combo en Edición -->
+          <div class="bg-slate-950 p-3.5 rounded-2xl border border-pink-500/30 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-xs font-black text-pink-300 uppercase flex items-center gap-1.5">
+                <span>🎛️</span> Opciones en Catálogo ({{ editingPackageOptions.length }})
+              </label>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  @click="generatePresetComboOptionsForTarget('edit')"
+                  class="px-2.5 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600 text-purple-200 hover:text-white border border-purple-500/30 text-[10px] font-bold cursor-pointer"
+                >
+                  ⚡ Auto (1d/2d/60d)
+                </button>
+                <button
+                  type="button"
+                  @click="addPackageOptionRow('edit')"
+                  class="px-2.5 py-1 rounded-lg bg-pink-600 hover:bg-pink-500 text-white text-[10px] font-black cursor-pointer"
+                >
+                  + Agregar Opción
+                </button>
+              </div>
+            </div>
+
+            <div v-if="editingPackageOptions.length > 0" class="space-y-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
+              <div
+                v-for="(opt, oIdx) in editingPackageOptions"
+                :key="opt.id || oIdx"
+                class="bg-slate-900 p-2.5 rounded-xl border border-slate-800 space-y-2 text-[11px]"
+              >
+                <div class="flex items-center gap-2">
+                  <input v-model="opt.label" type="text" placeholder="Ej: 2 Dispositivos · 30 Días" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg p-1.5 text-white font-bold">
+                  <input v-model="opt.badge" type="text" placeholder="Badge opcional" class="w-28 bg-slate-950 border border-slate-700 rounded-lg p-1.5 text-amber-300">
+                  <button type="button" @click="removePackageOptionRow('edit', oIdx)" class="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border border-rose-500/30 font-bold cursor-pointer">✕</button>
+                </div>
+                <div class="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                  <div>
+                    <span class="text-[9px] text-slate-400 block">Disp.</span>
+                    <input v-model="opt.devices" type="number" min="1" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-1 text-sky-300 font-mono">
+                  </div>
+                  <div>
+                    <span class="text-[9px] text-slate-400 block">Días</span>
+                    <input v-model="opt.durationDays" type="number" min="1" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-1 text-emerald-300 font-mono">
+                  </div>
+                  <div>
+                    <span class="text-[9px] text-slate-400 block">Prov $</span>
+                    <input v-model.number="opt.providerCost" type="number" step="50" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-1 text-slate-200 font-mono">
+                  </div>
+                  <div>
+                    <span class="text-[9px] text-purple-300 block">Dist $</span>
+                    <input v-model.number="opt.resellerCost" @input="syncOptionProfitOnEdit(opt)" type="number" step="50" class="w-full bg-slate-950 border border-purple-500/40 rounded-lg p-1 text-purple-200 font-mono">
+                  </div>
+                  <div>
+                    <span class="text-[9px] text-pink-300 block">Promo $</span>
+                    <input v-model.number="opt.promoPrice" @input="syncOptionProfitOnEdit(opt)" type="number" step="50" class="w-full bg-slate-950 border border-pink-500/40 rounded-lg p-1 text-pink-300 font-black font-mono">
+                  </div>
+                  <div>
+                    <span class="text-[9px] text-emerald-300 block">Rev +$</span>
+                    <input v-model.number="opt.resellerProfit" type="number" step="50" class="w-full bg-slate-950 border border-emerald-500/30 rounded-lg p-1 text-emerald-300 font-mono">
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p v-else class="text-[11px] text-slate-500">Sin variantes adicionales: en tienda se mostrará solo la opción base.</p>
           </div>
 
           <!-- Imagen de Flyer Opcional en Edición -->

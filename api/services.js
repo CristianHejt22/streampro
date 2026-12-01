@@ -182,7 +182,12 @@ function buildCombosTableLines(combosList) {
       })
       .join(' + ')
     const mainRow = `${padRight(c.id, colId)} | ${padRight(c.title, colCombo)} | ${padRight(`${c.screens}d`, colPant)} | ${padLeft(c.formatted.provider, colProv)} | ${padLeft(c.formatted.distributor, colDist)} | ${padLeft(c.formatted.price, colPub)}`
-    rows.push(`${mainRow}\n     > ${srvSummary}`)
+    const extraOptLines = Array.isArray(c.options) && c.options.length > 0
+      ? c.options.map(o =>
+          `     * ${padRight(o.label, colCombo - 2)} | ${padRight(`${o.screens}d`, colPant)} | ${padLeft(o.formatted.provider, colProv)} | ${padLeft(o.formatted.distributor, colDist)} | ${padLeft(o.formatted.price, colPub)}`
+        ).join('\n')
+      : ''
+    rows.push(extraOptLines ? `${mainRow}\n     > ${srvSummary}\n${extraOptLines}` : `${mainRow}\n     > ${srvSummary}`)
   })
 
   return {
@@ -331,6 +336,31 @@ export default async function handler(req, res) {
         const discountPercent = combo.discountPercent || (originalPrice > 0 ? Math.round((savings / originalPrice) * 100) : 0)
         const screens = Number(combo.devicesNumber || combo.devices || 1) || 1
 
+        const comboOptions = Array.isArray(combo.options)
+          ? combo.options
+              .filter(o => o && o.active !== false)
+              .map(o => {
+                const oProv = Number(o.providerCost ?? providerPrice)
+                const oDist = Number(o.resellerCost !== undefined ? o.resellerCost : (oProv + Number(o.platformProfit || 0)))
+                const oPrice = Number(o.promoPrice ?? price)
+                const oScreens = Number(o.devicesNumber || o.devices || screens) || screens
+                return {
+                  id: o.id || '',
+                  label: o.label || `${oScreens}d · ${o.durationDays || combo.durationDays || '30'} días`,
+                  screens: oScreens,
+                  durationDays: String(o.durationDays || combo.durationDays || '30'),
+                  providerPrice: oProv,
+                  distributorPrice: oDist,
+                  price: oPrice,
+                  formatted: {
+                    provider: formatArs(oProv),
+                    distributor: formatArs(oDist),
+                    price: formatArs(oPrice)
+                  }
+                }
+              })
+          : []
+
         return {
           id: combo.id,
           sku: combo.sku || combo.id,
@@ -343,6 +373,7 @@ export default async function handler(req, res) {
           originalPrice,
           distributorProfit,
           discountPercent: `${discountPercent}%`,
+          options: comboOptions,
           services: (combo.services || []).map(s => ({
             platform: s.platform || s,
             plan: s.planLabel || 'Oficial',

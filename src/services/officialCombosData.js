@@ -1764,7 +1764,7 @@ export function calculatePackageFromCatalog(pkg, pricingCatalog = {}) {
 
   const devicesLabel = formatComboDevicesLabel(resolvedDevices)
 
-  return {
+  const baseNormalized = {
     ...pkg,
     services,
     originalPrice,
@@ -1780,6 +1780,190 @@ export function calculatePackageFromCatalog(pkg, pricingCatalog = {}) {
     devicesNumber: resolvedDevices,
     devicesLabel: devicesLabel,
     badge: (pkg.badge && pkg.badge.includes('ESPECIAL')) ? `🔥 ${savingsPercent}% OFF ESPECIAL` : `🔥 ${savingsPercent}% OFF`
+  }
+
+  baseNormalized.options = normalizeComboOptions(pkg, baseNormalized)
+  return baseNormalized
+}
+
+export function normalizeComboOptions(pkg, basePkg = null) {
+  const rawOptions = Array.isArray(pkg?.options) ? pkg.options : []
+  if (rawOptions.length === 0) return []
+
+  const ref = basePkg || pkg || {}
+  return rawOptions
+    .filter(opt => opt && (opt.label || opt.promoPrice !== undefined))
+    .map((opt, idx) => {
+      const devicesNum = Math.max(1, parseInt(opt.devices || ref.devices || '1', 10) || 1)
+      const durationStr = String(opt.durationDays || ref.durationDays || '30')
+      const promoPrice = Math.max(0, Number(opt.promoPrice ?? ref.promoPrice ?? 0))
+      const originalPrice = Math.max(promoPrice, Number(opt.originalPrice ?? ref.originalPrice ?? promoPrice))
+      const providerCost = Math.max(0, Number(opt.providerCost ?? ref.providerCost ?? 0))
+      const resellerCost = opt.resellerCost !== undefined && opt.resellerCost !== ''
+        ? Math.max(providerCost, Number(opt.resellerCost || 0))
+        : Math.max(providerCost, Math.round((providerCost + Math.max(0, promoPrice - providerCost) * 0.63) / 50) * 50)
+      const platformProfit = Math.max(0, resellerCost - providerCost)
+      const resellerProfit = opt.resellerProfit !== undefined && opt.resellerProfit !== ''
+        ? Math.max(0, Number(opt.resellerProfit || 0))
+        : Math.max(0, promoPrice - resellerCost)
+      const discountPercent = originalPrice > promoPrice && originalPrice > 0
+        ? Math.round(((originalPrice - promoPrice) / originalPrice) * 100)
+        : Number(opt.discountPercent || 0)
+
+      return {
+        id: String(opt.id || `opt-${idx + 1}`),
+        label: String(opt.label || `${formatComboDevicesLabel(devicesNum)} · ${durationStr} Días`).trim(),
+        badge: String(opt.badge || '').trim(),
+        devices: String(devicesNum),
+        devicesNumber: devicesNum,
+        devicesLabel: formatComboDevicesLabel(devicesNum),
+        durationDays: durationStr,
+        originalPrice,
+        promoPrice,
+        providerCost,
+        platformProfit,
+        resellerCost,
+        resellerProfit,
+        discountPercent,
+        active: opt.active !== false,
+        ...(Array.isArray(opt.services) && opt.services.length > 0 ? { services: opt.services } : {})
+      }
+    })
+}
+
+export function generateDefaultComboOptions(pkg) {
+  if (!pkg) return []
+  const basePromo = Math.max(1000, Number(pkg.promoPrice || 0))
+  const baseOrig = Math.max(basePromo, Number(pkg.originalPrice || basePromo))
+  const baseCost = Math.max(500, Number(pkg.providerCost || Math.round(basePromo * 0.55)))
+  const baseResCost = Math.max(baseCost, Number(pkg.resellerCost || Math.round(baseCost + (basePromo - baseCost) * 0.63)))
+  const round50 = (n) => Math.max(50, Math.round(n / 50) * 50)
+
+  const promo2d = round50(basePromo * 1.85)
+  const orig2d = round50(baseOrig * 2)
+  const cost2d = round50(baseCost * 1.85)
+  const resCost2d = Math.min(promo2d, round50(baseResCost * 1.85))
+
+  const promo60d = round50(basePromo * 1.9)
+  const orig60d = round50(baseOrig * 2)
+  const cost60d = round50(baseCost * 1.9)
+  const resCost60d = Math.min(promo60d, round50(baseResCost * 1.9))
+
+  return normalizeComboOptions({
+    ...pkg,
+    options: [
+      {
+        id: 'opt-1d-30d',
+        label: `${formatComboDevicesLabel(pkg.devices || 1)} · ${pkg.durationDays || '30'} Días`,
+        badge: 'Estándar',
+        devices: String(pkg.devices || '1'),
+        durationDays: String(pkg.durationDays || '30'),
+        promoPrice: basePromo,
+        originalPrice: baseOrig,
+        providerCost: baseCost,
+        resellerCost: baseResCost,
+        resellerProfit: Math.max(0, basePromo - baseResCost)
+      },
+      {
+        id: 'opt-2d-30d',
+        label: '2 Dispositivos · 30 Días',
+        badge: 'Doble Pantalla',
+        devices: '2',
+        durationDays: '30',
+        promoPrice: promo2d,
+        originalPrice: orig2d,
+        providerCost: cost2d,
+        resellerCost: resCost2d,
+        resellerProfit: Math.max(0, promo2d - resCost2d)
+      },
+      {
+        id: 'opt-1d-60d',
+        label: `${formatComboDevicesLabel(pkg.devices || 1)} · 60 Días (2 Meses)`,
+        badge: 'Bimestral VIP',
+        devices: String(pkg.devices || '1'),
+        durationDays: '60',
+        promoPrice: promo60d,
+        originalPrice: orig60d,
+        providerCost: cost60d,
+        resellerCost: resCost60d,
+        resellerProfit: Math.max(0, promo60d - resCost60d)
+      }
+    ]
+  }, pkg)
+}
+
+export function calculateCustomComboQuote(selections = [], durationDays = 30, pricingCatalog = {}) {
+  const validSelections = (Array.isArray(selections) ? selections : []).filter(s => s && s.platform)
+  const months = Number(durationDays) === 60 ? 2 : (Number(durationDays) === 90 ? 3 : 1)
+
+  const services = validSelections.map(sel => {
+    const platKey = sel.platform
+    const platData = pricingCatalog?.[platKey]
+    const planKey = sel.planKey || Object.keys(platData?.plans || {})[0] || '1_perfil'
+    const plan = platData?.plans?.[planKey]
+    const storeRef = STORE_STREAMING_UNIT_PRICES[platKey]
+
+    const unitRegular = Number(plan?.clientPrice || storeRef?.unitPrice || 4500) * months
+    const unitCost = Number(plan?.providerCost || storeRef?.cost || Math.round(unitRegular * 0.45)) * months
+    const units = Number(plan?.units || 1)
+
+    return {
+      platform: platKey,
+      planKey,
+      planLabel: plan?.label || '1 Perfil Oficial',
+      units,
+      regularPrice: unitRegular,
+      cost: unitCost
+    }
+  })
+
+  const totalRegular = services.reduce((acc, s) => acc + s.regularPrice, 0)
+  const totalCost = services.reduce((acc, s) => acc + s.cost, 0)
+
+  let targetDiscountPct = 0
+  if (services.length >= 4) targetDiscountPct = 28
+  else if (services.length === 3) targetDiscountPct = 22
+  else if (services.length === 2) targetDiscountPct = 15
+  if (months >= 2 && services.length >= 2) {
+    targetDiscountPct = Math.min(35, targetDiscountPct + 4)
+  }
+
+  const rawPromo = Math.round((totalRegular * (1 - targetDiscountPct / 100)) / 50) * 50
+  const minSafeFloor = totalCost + Math.max(1000, services.length * 600)
+  const promoPrice = services.length >= 2 ? Math.max(minSafeFloor, rawPromo) : totalRegular
+  const grossMargin = Math.max(0, promoPrice - totalCost)
+  const platformProfit = Math.round((grossMargin * 0.63) / 50) * 50
+  const resellerCost = totalCost + platformProfit
+  const resellerProfit = Math.max(0, promoPrice - resellerCost)
+  const effectiveDiscountPct = totalRegular > promoPrice && totalRegular > 0
+    ? Math.round(((totalRegular - promoPrice) / totalRegular) * 100)
+    : 0
+  const maxDevices = services.reduce((mx, s) => Math.max(mx, Number(s.units || 1)), 1)
+
+  return {
+    id: `CUSTOM-${validSelections.map(s => `${s.platform.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6)}-${s.planKey || '1p'}`).join('_')}-${months}M`,
+    sku: 'COMBO-A-MEDIDA',
+    isCustomCombo: true,
+    customSelections: services.map(s => ({ platform: s.platform, planKey: s.planKey })),
+    title: services.length > 0
+      ? `Combo a Medida: ${services.map(s => s.platform).join(' + ')}`
+      : 'Armá tu Combo a Medida',
+    description: `${services.length} plataformas elegidas · ${months * 30} Días · Activación con PIN privado`,
+    category: 'streaming',
+    durationDays: String(months * 30),
+    devices: String(maxDevices),
+    devicesNumber: maxDevices,
+    devicesLabel: formatComboDevicesLabel(maxDevices),
+    services,
+    originalPrice: totalRegular,
+    promoPrice,
+    providerCost: totalCost,
+    platformProfit,
+    resellerCost,
+    resellerProfit,
+    discountPercent: effectiveDiscountPct,
+    savingsAmount: Math.max(0, totalRegular - promoPrice),
+    badge: effectiveDiscountPct > 0 ? `🔥 ${effectiveDiscountPct}% OFF A MEDIDA` : '⭐ COMBO A MEDIDA'
   }
 }
 
