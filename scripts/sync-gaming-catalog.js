@@ -712,10 +712,10 @@ async function scrapeFusionGames({ catFilter = null } = {}) {
 }
 
 /**
- * 6. Pixeleros (https://pixeleros.com.ar/) — API Pública JSON & Ofertas Black Friday
+ * 6. Pixeleros (https://pixeleros.com.ar/) — API Pública JSON & Ofertas Activas
  */
 async function scrapePixeleros(psImageMap) {
-  log('Scrapeando catálogo y ofertas Black Friday de Pixeleros vía API oficial (1 consulta)...')
+  log('Scrapeando catálogo y ofertas activas de Pixeleros vía API oficial (1 consulta)...')
   try {
     const res = await politeFetch('https://pixeleros.com.ar/api_public/catalogo.php?limit=5000', {
       minDelayMs: 450,
@@ -768,7 +768,7 @@ async function scrapePixeleros(psImageMap) {
       })
     })
 
-    log(`✓ Pixeleros: ${results.length} videojuegos extraídos (${results.filter(r => r.isBlackFriday).length} ofertas Black Friday)`)
+    log(`✓ Pixeleros: ${results.length} videojuegos extraídos (${results.filter(r => r.isBlackFriday).length} en oferta)`)
     return results
   } catch (e) {
     log(`Advertencia Pixeleros: ${e.message}`)
@@ -1554,8 +1554,8 @@ export async function scrapeAndSyncGamingCatalog({ writeFiles = !process.env.VER
         target.image = chooseBestImage(target.image, item.image || psImageMap.get(item.norm))
         if (item.isBlackFriday) {
           target.isBlackFriday = true
-          if (!target.badge || target.badge === 'DISPONIBLE' || target.badge === 'OFERTA') {
-            target.badge = 'BLACK FRIDAY'
+          if (!target.badge || target.badge === 'DISPONIBLE' || target.badge === 'OFERTA' || target.badge === 'BLACK FRIDAY') {
+            target.badge = '🔥 EN OFERTA'
           }
         }
 
@@ -1582,7 +1582,7 @@ export async function scrapeAndSyncGamingCatalog({ writeFiles = !process.env.VER
           platform: item.platform || 'PS5',
           category,
           subcategory,
-          badge: item.isBlackFriday ? 'BLACK FRIDAY' : inferBadge(item.title, item.platform),
+          badge: item.isBlackFriday ? '🔥 EN OFERTA' : inferBadge(item.title, item.platform),
           image: bestImg,
           isBlackFriday: Boolean(item.isBlackFriday),
           offerPct: item.offerPct || 0,

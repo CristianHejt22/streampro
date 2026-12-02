@@ -873,17 +873,17 @@ const gamingCardDeadlineLabel = computed(() => {
   const rawDate = String(adminStore.marketingCampaign?.gamingBfEndDate || '').trim()
   if (rawDate) {
     const parsed = new Date(rawDate)
-    if (!isNaN(parsed.getTime())) {
+    if (!isNaN(parsed.getTime()) && parsed.getTime() > Date.now()) {
       const dd = String(parsed.getDate()).padStart(2, '0')
       const mm = String(parsed.getMonth() + 1).padStart(2, '0')
       return `Oferta hasta ${dd}/${mm}`
     }
   }
-  return 'Precio Promocional'
+  return 'Oferta Activa'
 })
 
-// Cuenta regresiva BLACK FRIDAY editable desde Panel Admin
-const blackFridayCountdown = ref('¡Últimas horas hoy!')
+// Cuenta regresiva editable desde Panel Admin
+const blackFridayCountdown = ref('Ofertas activas esta semana')
 const updateBlackFridayCountdown = () => {
   const customText = String(adminStore.marketingCampaign?.gamingBfCountdownText || '').trim()
   if (customText) {
@@ -892,15 +892,15 @@ const updateBlackFridayCountdown = () => {
   }
   const rawDate = String(adminStore.marketingCampaign?.gamingBfEndDate || '').trim()
   const now = new Date()
-  let target = rawDate ? new Date(rawDate) : new Date(now.getFullYear(), 11, 1, 23, 59, 59)
+  let target = rawDate ? new Date(rawDate) : new Date(Date.now() + 7 * 86400000)
   if (isNaN(target.getTime())) {
-    target = new Date(now.getFullYear(), 11, 1, 23, 59, 59)
+    target = new Date(Date.now() + 7 * 86400000)
   }
   const dd = String(target.getDate()).padStart(2, '0')
   const mm = String(target.getMonth() + 1).padStart(2, '0')
   const diff = target - now
   if (diff <= 0) {
-    blackFridayCountdown.value = `¡Últimas horas hoy! (${dd}/${mm})`
+    blackFridayCountdown.value = 'Ofertas vigentes hoy'
     return
   }
   const days = Math.floor(diff / (1000 * 60 * 60 * 24))
@@ -917,7 +917,7 @@ const showAdvancedGamingFilters = ref(true)
 const getGameOriginalStrikethroughPrice = (game, type = 'primary') => {
   const current = Number(type === 'primary' ? (game.effectivePrimaryPrice || game.baseCostPrimary) : (game.effectiveSecondaryPrice || game.baseCostSecondary)) || 0
   if (!current) return '0'
-  const discountPct = Number(game.offerPct) || (game.isBlackFriday ? 60 : 45)
+  const discountPct = Number(game.offerPct) || (game.isBlackFriday ? 35 : 25)
   const factor = Math.max(1.3, 1 / (1 - (discountPct / 100)))
   const original = Math.round((current * factor) / 1000) * 1000
   return original.toLocaleString('es-AR')
@@ -1225,10 +1225,12 @@ watch(selectedGamingCat, () => {
   selectedGamingSubcat.value = 'Todas'
 })
 
-// Total de ofertas Black Friday activas en catálogo
+const isGameOnOffer = (g) => Boolean(g && (g.isBlackFriday || Number(g.offerPct || 0) > 0 || /oferta|black/i.test(String(g.badge || ''))))
+
+// Total de ofertas activas en catálogo
 const blackFridayGamesCount = computed(() => {
   const list = adminStore.processedGamingProducts || []
-  return list.filter(g => g.isBlackFriday || g.badge?.includes('BLACK') || (g.offerPct && g.offerPct > 0)).length
+  return list.filter(g => isGameOnOffer(g)).length
 })
 
 // Categorías / Géneros limpios (sin mezclar consolas en géneros)
@@ -1307,10 +1309,9 @@ const filteredGamingProducts = computed(() => {
     if (sharedSelectionGameIds.value.length > 0 && !sharedSelectionGameIds.value.includes(game.id)) return false
     if (favSet && !favSet.has(game.id)) return false
 
-    // Filtro especial BLACK FRIDAY
+    // Filtro especial Ofertas Activas
     if (gamingOnlyBlackFriday.value) {
-      const isBf = Boolean(game.isBlackFriday || (game.badge && game.badge.includes('BLACK')) || (game.offerPct && game.offerPct > 0))
-      if (!isBf) return false
+      if (!isGameOnOffer(game)) return false
     }
 
     if (!matchesGamingPlatform(game, gamingPlatformFilter.value)) return false
@@ -1335,11 +1336,11 @@ const filteredGamingProducts = computed(() => {
     return true
   })
 
-  // Ordenamiento con opción Black Friday prioritaria
+  // Ordenamiento con opción Ofertas Activas prioritaria
   if (gamingSortBy.value === 'black_friday') {
     return [...filtered].sort((a, b) => {
-      const aBf = Boolean(a.isBlackFriday || a.badge?.includes('BLACK')) ? 1 : 0
-      const bBf = Boolean(b.isBlackFriday || b.badge?.includes('BLACK')) ? 1 : 0
+      const aBf = isGameOnOffer(a) ? 1 : 0
+      const bBf = isGameOnOffer(b) ? 1 : 0
       if (bBf !== aBf) return bBf - aBf
       return (b.offerPct || 0) - (a.offerPct || 0)
     })
@@ -1920,8 +1921,8 @@ const handleGamingPopupExplore = () => {
 }
 
 const copyBlackFridayCoupon = () => {
-  const code = String(adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BLACKPRO').trim().toUpperCase()
-  const badge = String(adminStore.marketingCampaign?.promoCouponBadge || 'Hasta 60% OFF').trim()
+  const code = String(adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BIENVENIDO10').trim().toUpperCase()
+  const badge = String(adminStore.marketingCampaign?.promoCouponBadge || '10% OFF Cupón').trim()
   try {
     navigator.clipboard.writeText(code)
     toast.add(`¡Cupón ${code} copiado! Disfrutá ${badge} en tu orden 🔥`, 'success')
@@ -1941,8 +1942,8 @@ const handlePromoPopupExplorePackages = () => {
 
 const handleBlackFridayWhatsApp = (itemTitle = '') => {
   showGamingAttentionPopup.value = false
-  const code = String(adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BLACKPRO').trim().toUpperCase()
-  const badge = String(adminStore.marketingCampaign?.promoCouponBadge || 'Hasta 60% OFF').trim()
+  const code = String(adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BIENVENIDO10').trim().toUpperCase()
+  const badge = String(adminStore.marketingCampaign?.promoCouponBadge || '10% OFF Cupón').trim()
   const mention = itemTitle ? ` por *${itemTitle}*` : ' por las ofertas activas'
   const msg = `¡Hola ${resellerStoreName.value}! Vi la promo oficial en la web y quiero aprovechar el cupón *${code}* (${badge})${mention} 🎮🍿🔥`
   const cleanPhone = effectiveDistributorPhone.value.replace(/[^0-9]/g, '') || '5492915658321'
@@ -4510,15 +4511,15 @@ const submitOrder = async () => {
           <div class="space-y-2 max-w-2xl">
             <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 text-xs font-mono font-black tracking-wider uppercase">
               <span class="animate-pulse">🔥</span>
-              <span>{{ adminStore.marketingCampaign?.heroPromoBadge || 'SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO' }}</span>
+              <span>{{ adminStore.marketingCampaign?.heroPromoBadge || 'OFERTAS ACTIVAS · STOCK INMEDIATO EN VIVO' }}</span>
             </div>
             <h3 class="text-xl sm:text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-white via-amber-200 to-pink-300 tracking-tight leading-tight">
-              {{ adminStore.marketingCampaign?.heroPromoTitle || 'Ahorro Extremo en Juegos PS5/PS4 y Streaming 4K' }}
+              {{ adminStore.marketingCampaign?.heroPromoTitle || 'Ahorro Real en Juegos PS5/PS4 y Streaming 4K' }}
             </h3>
             <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
               Cupón activo
               <span class="bg-amber-400/20 text-amber-300 font-mono font-black px-2 py-0.5 rounded border border-amber-400/30">
-                {{ adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BLACKPRO' }}
+                {{ adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BIENVENIDO10' }}
               </span>
               · {{ adminStore.marketingCampaign?.heroPromoSubtitle || 'Licencias 100% oficiales, entrega express 60-90 min y garantía total de reposición.' }}
             </p>
@@ -6085,7 +6086,7 @@ const submitOrder = async () => {
           @click="packageCategoryFilter = 'gaming'"
           :class="['px-3.5 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer flex items-center gap-1.5', packageCategoryFilter === 'gaming' ? 'bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-md shadow-indigo-500/20' : 'bg-slate-900/80 text-slate-300 hover:text-white border border-slate-800']"
         >
-          <span>🎮 Juegos / Black Friday</span>
+          <span>🎮 Packs Gaming &amp; Ofertas</span>
           <span class="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-black/20 font-black">
             {{ packageCategoryCounts.gaming }}
           </span>
@@ -6435,7 +6436,7 @@ const submitOrder = async () => {
     <!-- ==================== SECCIÓN 2.5: VIDEOJUEGOS DIGITALES PS4 / PS5 (PÁGINA DEDICADA) ==================== -->
     <div v-else-if="currentPageSection === 'gaming'" id="videojuegos-digitales" class="space-y-5">
       
-      <!-- CINTA / BANNER SUPERIOR OFICIAL BLACK FRIDAY (EDITABLE DESDE PANEL) -->
+      <!-- CINTA / BANNER SUPERIOR OFICIAL DE OFERTAS (EDITABLE DESDE PANEL) -->
       <div
         v-if="adminStore.marketingCampaign?.gamingBfBannerEnabled !== false"
         class="rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 bg-gradient-to-r from-amber-500/20 via-orange-500/20 to-red-500/20 border-2 border-amber-400/50 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left relative overflow-hidden"
@@ -6447,14 +6448,14 @@ const submitOrder = async () => {
           <div>
             <div class="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
               <span class="text-xs sm:text-sm font-black text-amber-300 uppercase tracking-wider font-mono">
-                {{ adminStore.marketingCampaign?.gamingBfTitle || 'BLACK FRIDAY TERMINA:' }}
+                {{ adminStore.marketingCampaign?.gamingBfTitle || 'OFERTAS TERMINAN EN:' }}
               </span>
               <span class="text-xs sm:text-sm font-mono font-black text-white bg-black/60 px-3 py-1 rounded-xl border border-amber-400/50 shadow animate-pulse">
                 ⏳ {{ blackFridayCountdown }}
               </span>
             </div>
             <p class="text-[11px] sm:text-xs text-slate-300 mt-1 max-w-xl">
-              {{ adminStore.marketingCampaign?.gamingBfSubtitle || 'Aprovechá precios especiales en licencias 100% originales para PS5, PS4 y PS3 con hasta 80% OFF y entrega garantizada en 60-90 min.' }}
+              {{ adminStore.marketingCampaign?.gamingBfSubtitle || 'Aprovechá precios promocionales en licencias 100% originales para PS5, PS4 y PS3 con entrega garantizada en 60-90 min.' }}
             </p>
           </div>
         </div>
@@ -6480,15 +6481,15 @@ const submitOrder = async () => {
             ]"
           >
             <span>⚡</span>
-            <span>{{ gamingOnlyBlackFriday ? 'Ver Todo el Catálogo' : (adminStore.marketingCampaign?.gamingBfButtonLabel || 'Ver Solo Ofertas Black Friday') }}</span>
+            <span>{{ gamingOnlyBlackFriday ? 'Ver Todo el Catálogo' : (adminStore.marketingCampaign?.gamingBfButtonLabel || 'Ver Solo En Oferta') }}</span>
           </button>
         </div>
       </div>
 
-      <!-- TÍTULOS DESTACADOS BLACK FRIDAY (CURADOS DESDE PANEL ADMIN) -->
+      <!-- TÍTULOS DESTACADOS EN OFERTA (CURADOS DESDE PANEL ADMIN) -->
       <div v-if="curatedBlackFridayGames.length > 0" class="bg-slate-950/85 border border-amber-500/30 rounded-2xl p-3.5 space-y-2.5">
         <div class="flex items-center justify-between text-xs">
-          <span class="font-black text-amber-300 uppercase tracking-wider">⭐ Títulos Destacados Black Friday</span>
+          <span class="font-black text-amber-300 uppercase tracking-wider">{{ adminStore.marketingCampaign?.gamingFeaturedSectionTitle || '⭐ Ofertas Destacadas' }}</span>
           <RouterLink v-if="packageCategoryCounts.gaming > 0" to="/combos" class="text-[11px] text-pink-300 hover:text-white font-bold">
             🎁 Ver Combos por Títulos →
           </RouterLink>
@@ -6568,7 +6569,7 @@ const submitOrder = async () => {
             PS4
           </button>
 
-          <!-- Desde 50% OFF (Black Friday) -->
+          <!-- Solo En Oferta -->
           <button
             type="button"
             @click="gamingOnlyBlackFriday = !gamingOnlyBlackFriday"
@@ -6580,7 +6581,7 @@ const submitOrder = async () => {
             ]"
           >
             <span>🔥</span>
-            <span>Desde 50 % off</span>
+            <span>En Oferta</span>
           </button>
 
           <!-- Packs / Dual-Gen -->
@@ -6711,7 +6712,7 @@ const submitOrder = async () => {
                       </div>
                       <div class="flex items-center gap-1.5 text-[10px] text-slate-400 mt-0.5">
                         <span class="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 font-mono font-bold">{{ sugg.platform }}</span>
-                        <span v-if="sugg.isBlackFriday || sugg.badge?.includes('BLACK')" class="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-mono font-black text-[9px]">BLACK FRIDAY</span>
+                        <span v-if="isGameOnOffer(sugg)" class="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-mono font-black text-[9px]">{{ sugg.offerBadge || adminStore.marketingCampaign?.gamingOfferCardTag || 'OFERTA' }}</span>
                       </div>
                     </div>
                   </div>
@@ -6732,7 +6733,7 @@ const submitOrder = async () => {
                 class="bg-slate-950 border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white font-bold outline-none focus:border-indigo-400 cursor-pointer"
                 title="Ordenar catálogo"
               >
-                <option value="black_friday">🔥 Ofertas Black Friday</option>
+                <option value="black_friday">🔥 Ofertas Activas</option>
                 <option value="default">✨ Destacados</option>
                 <option value="price_asc">🏷️ Menor Precio</option>
                 <option value="price_desc">💎 Mayor Precio</option>
@@ -6839,7 +6840,7 @@ const submitOrder = async () => {
         </button>
       </div>
 
-      <!-- CUADRÍCULA DE JUEGOS: CONTENEDORES CON STYLE PIXELEROS BLACK FRIDAY -->
+      <!-- CUADRÍCULA DE JUEGOS: CONTENEDORES ESTILO GAMING PRO -->
       <div v-if="filteredGamingProducts.length > 0" class="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5 md:gap-4">
         <div 
           v-for="game in paginatedGamingProducts" 
@@ -6895,7 +6896,7 @@ const submitOrder = async () => {
 
               <!-- Sticker Inferior Izquierdo BLACK -XX% -->
               <div class="absolute bottom-2 left-2 z-[3] bg-gradient-to-b from-red-600 to-rose-700 text-white rounded-md px-1.5 sm:px-2 py-0.5 flex flex-col items-center leading-none shadow-xl shadow-black/80 border border-white/20 select-none">
-                <span class="text-[7px] font-mono font-black tracking-widest text-white/90 uppercase">BLACK</span>
+                <span class="text-[7px] font-mono font-black tracking-widest text-white/90 uppercase">{{ game.offerBadge || adminStore.marketingCampaign?.gamingOfferCardTag || 'OFERTA' }}</span>
                 <span class="text-[10px] sm:text-xs font-mono font-black text-white">
                   -{{ game.offerPct || (game.isBlackFriday ? 60 : 50) }}%
                 </span>
@@ -6917,7 +6918,7 @@ const submitOrder = async () => {
               <!-- Plataforma: PS4 · PS5 -->
               <div class="flex items-center gap-1.5 text-[9.5px] sm:text-[10.5px] font-mono font-bold uppercase tracking-wider text-slate-400">
                 <span class="px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[9px] sm:text-[10px]">🎮 {{ game.platform || 'PS4 · PS5' }}</span>
-                <span v-if="game.isBlackFriday || game.badge?.includes('BLACK')" class="px-1 py-0.2 rounded bg-amber-400/20 text-amber-300 border border-amber-400/30 text-[8.5px] font-black">BLACK WEEK</span>
+                <span v-if="isGameOnOffer(game)" class="px-1 py-0.2 rounded bg-amber-400/20 text-amber-300 border border-amber-400/30 text-[8.5px] font-black">{{ game.offerBadge || adminStore.marketingCampaign?.gamingOfferPillLabel || 'EN OFERTA' }}</span>
               </div>
 
               <!-- Título del Juego -->
@@ -10018,7 +10019,7 @@ const submitOrder = async () => {
       v-if="showGamingAttentionPopup && (isGamingNavVisible || isCombosNavVisible)" 
       class="fixed inset-0 z-[88] flex items-center justify-center p-3 sm:p-5 bg-black/90 backdrop-blur-md animate-in fade-in duration-300 overflow-y-auto"
     >
-      <div class="relative w-full max-w-lg bg-gradient-to-b from-[#0e0a24] via-[#150e33] to-[#0a071a] border-2 border-amber-500/40 rounded-3xl p-5 sm:p-6 shadow-[0_0_80px_rgba(245,158,11,0.3)] overflow-hidden my-auto text-white space-y-4">
+      <div class="relative w-full max-w-lg max-h-[92vh] overflow-y-auto custom-scrollbar bg-gradient-to-b from-[#0e0a24] via-[#150e33] to-[#0a071a] border-2 border-amber-500/40 rounded-3xl p-5 sm:p-6 shadow-[0_0_80px_rgba(245,158,11,0.3)] my-auto text-white space-y-4">
         
         <!-- Efectos de resplandor decorativo de fondo -->
         <div class="absolute -top-24 -right-24 w-60 h-60 bg-amber-500/20 rounded-full blur-3xl pointer-events-none"></div>
@@ -10038,11 +10039,11 @@ const submitOrder = async () => {
         <div class="space-y-2 pr-8">
           <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[10px] font-mono font-black tracking-wider uppercase shadow animate-pulse">
             <span>🔥</span>
-            <span>{{ adminStore.marketingCampaign?.heroPromoBadge || 'SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO' }}</span>
+            <span>{{ adminStore.marketingCampaign?.heroPromoBadge || 'OFERTAS ACTIVAS · STOCK INMEDIATO EN VIVO' }}</span>
           </div>
 
           <h3 class="text-xl sm:text-2xl font-black text-white leading-tight tracking-tight">
-            {{ adminStore.marketingCampaign?.promoPopupTitle || '¡Aprovechá Precios de Black Friday en StreamePro!' }}
+            {{ adminStore.marketingCampaign?.promoPopupTitle || '¡Aprovechá las Ofertas Activas en StreamePro!' }}
           </h3>
           <p class="text-xs text-slate-300 leading-relaxed">
             {{ adminStore.marketingCampaign?.promoPopupDescription || 'Activá tus títulos favoritos de PS5 y PS4, Combos Streaming 4K y saldo digital con garantía oficial y entrega express en 60-90 minutos.' }}
@@ -10057,10 +10058,10 @@ const submitOrder = async () => {
             </span>
             <div class="flex items-center gap-2">
               <span class="font-mono text-lg sm:text-xl font-black text-amber-200 tracking-wider bg-black/40 px-2.5 py-0.5 rounded border border-amber-400/30">
-                {{ adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BLACKPRO' }}
+                {{ adminStore.marketingCampaign?.promoCouponCode || adminStore.marketingCampaign?.highlightedCode || 'BIENVENIDO10' }}
               </span>
               <span class="text-[10px] text-emerald-400 font-bold bg-emerald-500/20 px-1.5 py-0.5 rounded border border-emerald-400/30">
-                {{ adminStore.marketingCampaign?.promoCouponBadge || 'Hasta 60% OFF' }}
+                {{ adminStore.marketingCampaign?.promoCouponBadge || '10% OFF Cupón' }}
               </span>
             </div>
           </div>
@@ -10099,10 +10100,10 @@ const submitOrder = async () => {
           </div>
         </div>
 
-        <!-- Muestra interactiva de 3 juegos destacados con oferta Black Friday -->
+        <!-- Muestra interactiva de 3 juegos destacados en oferta -->
         <div class="space-y-1.5">
           <div class="flex items-center justify-between text-[11px] font-bold text-slate-300">
-            <span>🔥 Títulos Más Pedidos de Black Friday:</span>
+            <span>🔥 Títulos Más Pedidos en Oferta:</span>
             <span class="text-amber-400 font-mono text-[10px]">Stock Inmediato</span>
           </div>
           <div class="grid grid-cols-3 gap-2">
@@ -10111,7 +10112,7 @@ const submitOrder = async () => {
               :key="idx"
               @click="handleBlackFridayWhatsApp(game.title)"
               class="group relative bg-slate-950/90 border border-amber-500/20 hover:border-amber-400/70 rounded-2xl p-2 flex flex-col items-center text-center cursor-pointer transition-all hover:scale-[1.02] shadow"
-              :title="`Pedir ${game.title} con cupón BLACKPRO`"
+              :title="`Pedir ${game.title} con cupón ${adminStore.marketingCampaign?.promoCouponCode || 'BIENVENIDO10'}`"
             >
               <div class="w-full aspect-[3/4] rounded-xl overflow-hidden bg-slate-900 mb-1.5 relative">
                 <img 
@@ -10126,7 +10127,7 @@ const submitOrder = async () => {
                   {{ game.platform || 'PS5/PS4' }}
                 </span>
                 <span class="absolute bottom-1 right-1 text-[6.5px] font-mono font-black px-1 rounded bg-amber-500 text-slate-950">
-                  BLACK FRIDAY
+                  {{ game.offerBadge || adminStore.marketingCampaign?.gamingOfferCardTag || 'OFERTA' }}
                 </span>
               </div>
               <span class="text-[10px] font-black text-white line-clamp-1 group-hover:text-amber-300 transition-colors">

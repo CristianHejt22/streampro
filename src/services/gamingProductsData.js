@@ -63,7 +63,7 @@ export const GAMING_PROVIDERS = {
     name: 'Pixeleros',
     shortName: 'Pixeleros',
     url: 'https://pixeleros.com.ar/',
-    badge: '👾 Pixeleros (Black Friday)',
+    badge: '👾 Pixeleros (Ofertas)',
     tagColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
   },
   palegames: {
@@ -159,14 +159,14 @@ export const DEFAULT_GAMING_PROVIDER_SITES = [
     key: 'pixeleros',
     name: 'Pixeleros',
     shortName: 'Pixeleros',
-    badge: '👾 Pixeleros (Black Friday)',
+    badge: '👾 Pixeleros (Ofertas)',
     url: 'https://pixeleros.com.ar/',
     whatsapp: '+54 9 11 5060-7080',
     tagColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
     enabled: true,
     includeInPvp: true,
     isDefault: true,
-    notes: 'Ofertas activas Black Friday, remates diarios y catálogo digital PS5 / PS4'
+    notes: 'Ofertas activas promocionales, remates diarios y catálogo digital PS5 / PS4'
   },
   {
     key: 'palegames',

@@ -1762,6 +1762,74 @@ const saveConvenePrice = () => {
 }
 
 // ==========================================
+// MODAL RÁPIDO: AGREGAR / EDITAR OFERTA DESDE PANEL GAMING
+// ==========================================
+const showGamingOfferModal = ref(false)
+const offerModalGame = ref(null)
+const offerModalForm = ref({
+  enabled: true,
+  offerPct: 35,
+  customOfferPrice: '',
+  offerBadge: 'OFERTA',
+  featureInBanner: false
+})
+
+const openMarketingOffersEditor = () => {
+  openPromoTextPanel()
+}
+
+const openGamingOfferModal = (game) => {
+  if (!game) return
+  offerModalGame.value = game
+  const featuredIds = Array.isArray(adminStore.marketingCampaign?.blackFridayFeaturedGameIds)
+    ? adminStore.marketingCampaign.blackFridayFeaturedGameIds
+    : []
+  offerModalForm.value = {
+    enabled: Boolean(game.isBlackFriday),
+    offerPct: Number(game.offerPct || 35),
+    customOfferPrice: game.customPrimaryPrice && Number(game.customPrimaryPrice) > 0 ? String(game.customPrimaryPrice) : '',
+    offerBadge: String(game.offerBadge || adminStore.marketingCampaign?.gamingOfferCardTag || 'OFERTA'),
+    featureInBanner: featuredIds.includes(game.id)
+  }
+  showGamingOfferModal.value = true
+}
+
+const saveGamingOfferModal = () => {
+  if (!offerModalGame.value) return
+  const game = offerModalGame.value
+  const active = Boolean(offerModalForm.value.enabled)
+  const pct = Math.min(90, Math.max(5, Number(offerModalForm.value.offerPct || 35)))
+  const rawCustomPrice = String(offerModalForm.value.customOfferPrice ?? '').trim()
+  const customPrice = rawCustomPrice === '' ? (active ? null : 0) : Number(rawCustomPrice)
+  const badgeTag = String(offerModalForm.value.offerBadge || 'OFERTA').trim()
+
+  if (typeof adminStore.setGamingOfferConfig === 'function') {
+    adminStore.setGamingOfferConfig(game.id, active, pct, customPrice, badgeTag)
+  } else {
+    adminStore.setGamingBlackFridayConfig(game.id, active, pct)
+  }
+
+  const currIds = Array.isArray(adminStore.marketingCampaign?.blackFridayFeaturedGameIds)
+    ? [...adminStore.marketingCampaign.blackFridayFeaturedGameIds]
+    : []
+  const isAlreadyFeatured = currIds.includes(game.id)
+  if (active && offerModalForm.value.featureInBanner && !isAlreadyFeatured) {
+    currIds.unshift(game.id)
+    adminStore.saveMarketingCampaign({ blackFridayFeaturedGameIds: currIds.slice(0, 12) })
+  } else if ((!active || !offerModalForm.value.featureInBanner) && isAlreadyFeatured) {
+    adminStore.saveMarketingCampaign({ blackFridayFeaturedGameIds: currIds.filter(id => id !== game.id) })
+  }
+
+  toast.add(
+    active
+      ? `🔥 Oferta activada para "${game.title}" (-${pct}%${customPrice > 0 ? ` · $${customPrice.toLocaleString('es-AR')}` : ''})`
+      : `Oferta desactivada para "${game.title}"`,
+    active ? 'success' : 'info'
+  )
+  showGamingOfferModal.value = false
+}
+
+// ==========================================
 // CARGA MASIVA POR LISTA / TXT & SIMILITUD INTELIGENTE
 // ==========================================
 const bulkLoaderStep = ref('input') // 'input' | 'analyzed' | 'completed'
@@ -10974,7 +11042,7 @@ const deletePackageItem = (pkgId) => {
           <!-- BUSCADOR PARA ARMAR COMBOS POR TÍTULOS DE JUEGOS -->
           <div class="bg-indigo-950/25 border border-indigo-500/30 rounded-xl p-3 space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] font-black text-indigo-300 uppercase">🎮 Agregar Títulos de Juegos al Combo (Por Título / Black Friday)</span>
+              <span class="text-[11px] font-black text-indigo-300 uppercase">🎮 Agregar Títulos de Juegos al Combo (Por Título / Ofertas)</span>
               <span class="text-[10px] font-mono text-slate-400">{{ (adminStore.processedGamingProducts || []).length }} títulos</span>
             </div>
             <input
@@ -11930,6 +11998,14 @@ const deletePackageItem = (pkgId) => {
           </button>
           <button 
             type="button"
+            @click="openMarketingOffersEditor"
+            class="bg-gradient-to-r from-amber-500/25 to-orange-500/25 hover:from-amber-500/40 hover:to-orange-500/40 text-amber-300 font-black text-xs px-3.5 py-2.5 rounded-xl border border-amber-500/40 transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+            title="Configurar banners de ofertas, cinta superior, cupones y títulos destacados"
+          >
+            <span>🔥 Agregar / Editar Ofertas</span>
+          </button>
+          <button 
+            type="button"
             @click="showFlyerModal = true"
             class="bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-black text-xs px-3.5 py-2.5 rounded-xl border border-amber-500/30 transition-all flex items-center gap-1.5 cursor-pointer"
           >
@@ -12559,6 +12635,14 @@ const deletePackageItem = (pkgId) => {
                   <div class="flex items-center justify-end gap-1.5">
                     <button 
                       type="button" 
+                      @click="openGamingOfferModal(game)"
+                      :class="['px-2 py-1 rounded font-bold text-[10px] border transition cursor-pointer active:scale-95', game.isBlackFriday ? 'bg-amber-400 text-slate-950 border-amber-300' : 'bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border-amber-500/30']"
+                      title="Activar, editar precio o etiqueta de Oferta en catálogo"
+                    >
+                      {{ game.isBlackFriday ? `🔥 -${game.offerPct || 35}%` : '🔥 Oferta' }}
+                    </button>
+                    <button 
+                      type="button" 
                       @click="openConvenePriceModal(game)"
                       class="px-2 py-1 rounded bg-emerald-600/30 hover:bg-emerald-600 text-emerald-300 hover:text-white font-bold text-[10px] border border-emerald-500/40 transition cursor-pointer active:scale-95"
                       title="Convenir Precio"
@@ -12704,6 +12788,14 @@ const deletePackageItem = (pkgId) => {
                 class="flex-1 py-2 px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs transition flex items-center justify-center gap-1 shadow cursor-pointer active:scale-95"
               >
                 <span>🏢 Proveedor</span>
+              </button>
+              <button 
+                type="button" 
+                @click="openGamingOfferModal(game)"
+                :class="['py-2 px-2.5 rounded-xl border font-bold text-xs transition flex items-center justify-center gap-1 cursor-pointer active:scale-95', game.isBlackFriday ? 'bg-amber-400 text-slate-950 border-amber-300' : 'bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border-amber-500/35']"
+                title="Activar/Editar Oferta en Tienda"
+              >
+                <span>{{ game.isBlackFriday ? `🔥 -${game.offerPct || 35}%` : '🔥' }}</span>
               </button>
               <button 
                 type="button" 
@@ -13301,7 +13393,7 @@ const deletePackageItem = (pkgId) => {
                 <input
                   v-model="bulkProviderConfig.listTitle"
                   type="text"
-                  placeholder="Ej: Ofertas Black Friday PS5"
+                  placeholder="Ej: Ofertas Activas PS5"
                   class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs outline-none focus:border-indigo-500"
                 >
               </div>
@@ -18983,6 +19075,67 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
             class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black shadow-lg shadow-indigo-600/30 transition flex items-center gap-1.5 cursor-pointer"
           >
             <span>💾 Guardar Videojuego</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL RÁPIDO: AGREGAR / EDITAR OFERTA DE VIDEOJUEGO -->
+    <div v-if="showGamingOfferModal && offerModalGame" class="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+      <div class="bg-[#0b1120] border border-amber-500/40 rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl">
+        <div class="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+          <div>
+            <span class="text-[10px] font-mono uppercase font-black text-amber-400 tracking-wider">Promoción en Catálogo Público</span>
+            <h3 class="text-base font-black text-white mt-0.5 leading-snug">{{ offerModalGame.title }}</h3>
+            <p class="text-[11px] text-slate-400 font-mono">
+              {{ offerModalGame.platform }} · PVP Actual: ${{ Number(offerModalGame.effectivePrimaryPrice || 0).toLocaleString('es-AR') }}
+            </p>
+          </div>
+          <button type="button" @click="showGamingOfferModal = false" class="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white cursor-pointer">✕</button>
+        </div>
+
+        <label class="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-900 border border-slate-800 cursor-pointer">
+          <div>
+            <span class="text-xs font-black text-white block">Mostrar como Oferta Activa</span>
+            <span class="text-[10px] text-slate-400">Activa badge promocional, filtro En Oferta y tachado</span>
+          </div>
+          <input v-model="offerModalForm.enabled" type="checkbox" class="w-4 h-4 accent-amber-400 cursor-pointer">
+        </label>
+
+        <div v-if="offerModalForm.enabled" class="space-y-3">
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Porcentaje de Descuento (%)</label>
+            <div class="flex items-center gap-2">
+              <input v-model.number="offerModalForm.offerPct" type="number" min="5" max="90" class="w-24 bg-slate-900 border border-slate-700 rounded-xl p-2 text-amber-300 font-mono font-black text-sm outline-none">
+              <button v-for="presetPct in [15, 25, 35, 50]" :key="presetPct" type="button" @click="offerModalForm.offerPct = presetPct" class="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 border border-slate-700 text-[11px] font-mono font-bold cursor-pointer">
+                -{{ presetPct }}%
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Precio Oferta Fijo $ (Opcional)</label>
+              <input v-model="offerModalForm.customOfferPrice" type="number" min="0" placeholder="Dejar vacío = auto" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-emerald-300 font-mono font-bold text-xs outline-none">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Etiqueta Sticker</label>
+              <input v-model="offerModalForm.offerBadge" type="text" placeholder="OFERTA" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-white font-mono font-bold text-xs uppercase outline-none">
+            </div>
+          </div>
+
+          <label class="flex items-center gap-2.5 p-2.5 rounded-xl bg-indigo-950/30 border border-indigo-500/30 text-xs text-indigo-200 cursor-pointer">
+            <input v-model="offerModalForm.featureInBanner" type="checkbox" class="accent-indigo-400">
+            <span class="font-bold">Destacar también arriba en Banner/Popup de Ofertas</span>
+          </label>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
+          <button type="button" @click="showGamingOfferModal = false" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer">
+            Cancelar
+          </button>
+          <button type="button" @click="saveGamingOfferModal" class="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 font-black text-xs shadow-lg cursor-pointer">
+            💾 Guardar Oferta
           </button>
         </div>
       </div>

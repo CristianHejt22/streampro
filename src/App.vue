@@ -251,8 +251,8 @@ const handleOpenCart = () => {
 }
 // Cinta promocional animada superior (px-bf-cinta) controlada desde Panel Texto de Promoción
 const DEFAULT_RIBBON_PHRASES = [
-  '🔥 BLACK FRIDAY HASTA 60% OFF',
-  'CUPÓN BLACKPRO',
+  '🔥 OFERTAS ACTIVAS HASTA 50% OFF',
+  'CUPÓN BIENVENIDO10',
   'JUEGOS PS5/PS4',
   'STREAMING 4K',
   'ENTREGA 60-90 MIN',
@@ -331,7 +331,7 @@ const handlePromoRibbonClick = async () => {
     <div class="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] rounded-full bg-brand-accent/20 blur-[120px] pointer-events-none"></div>
     <div class="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] rounded-full bg-blue-600/10 blur-[120px] pointer-events-none"></div>
 
-    <!-- Cinta Superior Oficial BLACK FRIDAY StreamePro -->
+    <!-- Cinta Superior Oficial Ofertas StreamePro -->
     <!-- Cinta Superior Promocional Editable desde Panel Texto de Promoción -->
     <div 
       v-if="!isRecruitmentArea && promoRibbonEnabled" 
@@ -1036,7 +1036,7 @@ const handlePromoRibbonClick = async () => {
 </template>
 
 <style>
-/* Cinta Animada Superior Black Friday StreamePro */
+/* Cinta Animada Superior Ofertas StreamePro */
 .px-bf-cinta {
   position: relative;
   width: 100%;

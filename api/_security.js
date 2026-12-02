@@ -474,7 +474,7 @@ export async function validateCheckoutItemsSecurity(items, req, orderId = '') {
     }
 
     const catalogFloor = resolveKnownCatalogPrice(item, cloudSettings)
-    // Allow up to 55% promotional discount (Black Friday / Cupones), reject harsher tampering
+    // Allow up to 55% promotional discount (Ofertas / Cupones), reject harsher tampering
     if (catalogFloor > 0 && rawPrice < Math.floor(catalogFloor * 0.45) && !isAdminSession) {
       return {
         valid: false,

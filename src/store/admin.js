@@ -135,6 +135,14 @@ export const isGamingOrder = (o) => {
   )
 }
 
+function getDefaultOfferEndDateIso(daysAhead = 7) {
+  const dt = new Date(Date.now() + daysAhead * 86400000)
+  const y = dt.getFullYear()
+  const m = String(dt.getMonth() + 1).padStart(2, '0')
+  const d = String(dt.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}T23:59`
+}
+
 const DEFAULT_MARKETING_CAMPAIGN = {
   bannerEnabled: true,
   bannerBadge: 'PROMOS & SORTEOS',
@@ -147,31 +155,75 @@ const DEFAULT_MARKETING_CAMPAIGN = {
   ambassadorTermsVersion: '2026.1',
   // Cinta promocional animada superior (px-bf-cinta) editable desde Admin
   tickerEnabled: true,
-  tickerText: '🔥 BLACK FRIDAY HASTA 60% OFF | CUPÓN BLACKPRO | JUEGOS PS5/PS4 | STREAMING 4K | ENTREGA 60-90 MIN | GARANTÍA TOTAL | STREAMEPRO OFICIAL',
+  tickerText: '🔥 OFERTAS ACTIVAS HASTA 50% OFF | CUPÓN BIENVENIDO10 | JUEGOS PS5/PS4 | STREAMING 4K | ENTREGA 60-90 MIN | GARANTÍA TOTAL | STREAMEPRO OFICIAL',
   tickerSpeed: 26,
-  tickerTooltip: '🔥 ¡Hacé clic para ver el catálogo, combos y cupón BLACKPRO con hasta 60% OFF!',
+  tickerTooltip: '🔥 ¡Hacé clic para ver las ofertas activas, combos y cupón BIENVENIDO10!',
   tickerTarget: 'popup', // 'popup' | 'combos' | 'gaming' | 'streaming' | 'sorteos' | 'physical' | 'custom_url'
   tickerCustomUrl: '',
   // Banner Hero & Popup Promocional en Portada
   heroPromoEnabled: true,
-  heroPromoBadge: 'SEMANA BLACK FRIDAY · HASTA 60% OFF EN VIVO',
-  heroPromoTitle: 'Ahorro Extremo en Juegos PS5/PS4 y Streaming 4K',
-  heroPromoSubtitle: 'Disfrutá del cupón exclusivo con licencias 100% oficiales, entrega express 60-90 min y garantía total de reposición.',
-  promoCouponCode: 'BLACKPRO',
-  promoCouponBadge: 'Hasta 60% OFF',
-  promoPopupTitle: '¡Aprovechá Precios de Black Friday en StreamePro!',
+  heroPromoBadge: 'OFERTAS ACTIVAS · STOCK INMEDIATO EN VIVO',
+  heroPromoTitle: 'Ahorro Real en Juegos PS5/PS4 y Streaming 4K',
+  heroPromoSubtitle: 'Disfrutá de promociones exclusivas con licencias 100% oficiales, entrega express 60-90 min y garantía total de reposición.',
+  promoCouponCode: 'BIENVENIDO10',
+  promoCouponBadge: '10% OFF Cupón',
+  promoPopupTitle: '¡Aprovechá las Ofertas Activas en StreamePro!',
   promoPopupDescription: 'Activá tus títulos favoritos de PS5 y PS4, Combos Streaming 4K y saldo digital con garantía oficial y entrega express en 60-90 minutos.',
-  promoPopupCtaLabel: 'Ver Catálogo Black Friday',
-  // Sección Juegos Black Friday Editable desde Panel (títulos destacados y banner /juegos)
+  promoPopupCtaLabel: 'Ver Catálogo en Oferta',
+  // Sección Juegos Ofertas Editable desde Panel (títulos destacados, sticker, cupón y banner /juegos)
   gamingBfBannerEnabled: true,
-  gamingBfTitle: 'BLACK FRIDAY TERMINA:',
-  gamingBfEndDate: '2026-12-01T23:59',
+  gamingBfTitle: 'OFERTAS TERMINAN EN:',
+  gamingBfEndDate: getDefaultOfferEndDateIso(7),
   gamingBfCountdownText: '',
-  gamingBfSubtitle: 'Aprovechá precios especiales en licencias 100% originales para PS5, PS4 y PS3 con hasta 80% OFF y entrega garantizada en 60-90 min.',
-  gamingBfButtonLabel: 'Ver Solo Ofertas Black Friday',
+  gamingBfSubtitle: 'Aprovechá precios promocionales en licencias 100% originales para PS5, PS4 y PS3 con entrega garantizada en 60-90 min.',
+  gamingBfButtonLabel: 'Ver Solo En Oferta',
+  gamingOfferCardTag: 'OFERTA',
+  gamingOfferPillLabel: 'EN OFERTA',
+  gamingFeaturedSectionTitle: '⭐ Ofertas Destacadas',
   blackFridayFeaturedGameIds: [],
   blackFridayFeaturedComboIds: [],
+  postBfMigratedV1: true,
   updatedAt: ''
+}
+
+function sanitizePostBlackFridayCampaign(raw = null) {
+  const baseDefaults = {
+    ...DEFAULT_MARKETING_CAMPAIGN,
+    gamingBfEndDate: getDefaultOfferEndDateIso(7)
+  }
+  if (!raw || typeof raw !== 'object') return baseDefaults
+
+  const migrated = { ...baseDefaults, ...raw }
+  const alreadyMigrated = Boolean(raw.postBfMigratedV1)
+
+  if (!alreadyMigrated) {
+    const replaceLegacy = (val, fallback) => {
+      const str = String(val || '').trim()
+      if (!str || /black\s*friday|blackpro|black\s*week/i.test(str)) {
+        return fallback
+      }
+      return val
+    }
+
+    migrated.tickerText = replaceLegacy(raw.tickerText, baseDefaults.tickerText)
+    migrated.tickerTooltip = replaceLegacy(raw.tickerTooltip, baseDefaults.tickerTooltip)
+    migrated.heroPromoBadge = replaceLegacy(raw.heroPromoBadge, baseDefaults.heroPromoBadge)
+    migrated.promoCouponCode = replaceLegacy(raw.promoCouponCode, baseDefaults.promoCouponCode)
+    migrated.promoCouponBadge = replaceLegacy(raw.promoCouponBadge, baseDefaults.promoCouponBadge)
+    migrated.promoPopupTitle = replaceLegacy(raw.promoPopupTitle, baseDefaults.promoPopupTitle)
+    migrated.promoPopupCtaLabel = replaceLegacy(raw.promoPopupCtaLabel, baseDefaults.promoPopupCtaLabel)
+    migrated.gamingBfTitle = replaceLegacy(raw.gamingBfTitle, baseDefaults.gamingBfTitle)
+    migrated.gamingBfButtonLabel = replaceLegacy(raw.gamingBfButtonLabel, baseDefaults.gamingBfButtonLabel)
+    migrated.gamingBfSubtitle = replaceLegacy(raw.gamingBfSubtitle, baseDefaults.gamingBfSubtitle)
+
+    const endMs = Date.parse(String(raw.gamingBfEndDate || ''))
+    if (!raw.gamingBfEndDate || String(raw.gamingBfEndDate).startsWith('2026-12-01') || Number.isNaN(endMs) || endMs <= Date.now()) {
+      migrated.gamingBfEndDate = getDefaultOfferEndDateIso(7)
+    }
+    migrated.postBfMigratedV1 = true
+  }
+
+  return migrated
 }
 
 export const DEFAULT_PRODUCTION_GIVEAWAYS = [
@@ -359,14 +411,28 @@ function buildGamingDiffs(currentList = [], baseList = []) {
     }
     const diff = {}
     if (item.image && item.image !== base.image) diff.image = item.image
-    if (item.customPrimaryPrice) diff.customPrimaryPrice = item.customPrimaryPrice
-    if (item.customSecondaryPrice) diff.customSecondaryPrice = item.customSecondaryPrice
+    if (Number(item.customPrimaryPrice || 0) !== Number(base.customPrimaryPrice || 0)) {
+      diff.customPrimaryPrice = Number(item.customPrimaryPrice || 0) || null
+    }
+    if (Number(item.customSecondaryPrice || 0) !== Number(base.customSecondaryPrice || 0)) {
+      diff.customSecondaryPrice = Number(item.customSecondaryPrice || 0) || null
+    }
     if (item.preferredFulfillmentProvider && item.preferredFulfillmentProvider !== base.preferredFulfillmentProvider) {
       diff.preferredFulfillmentProvider = item.preferredFulfillmentProvider
     }
     if (item.title && item.title !== base.title) diff.title = item.title
     if (item.platform && item.platform !== base.platform) diff.platform = item.platform
     if (Boolean(item.hidden) !== Boolean(base.hidden)) diff.hidden = Boolean(item.hidden)
+    if (Boolean(item.isBlackFriday) !== Boolean(base.isBlackFriday)) {
+      diff.isBlackFriday = Boolean(item.isBlackFriday)
+    }
+    if (Number(item.offerPct || 0) !== Number(base.offerPct || 0)) {
+      diff.offerPct = Number(item.offerPct || 0) || null
+    }
+    if (String(item.offerBadge || '') !== String(base.offerBadge || '')) {
+      diff.offerBadge = String(item.offerBadge || '')
+    }
+    if (item.badge && item.badge !== base.badge) diff.badge = item.badge
 
     const currProvs = item.providers || {}
     const baseProvs = base.providers || {}
@@ -400,7 +466,17 @@ function capOverridesForCloud(overrides, maxBytes = 620000) {
   const priorityEntries = []
   const regularEntries = []
   for (const [id, p] of Object.entries(allPatches)) {
-    if (p?.customPrimaryPrice || p?.customSecondaryPrice || p?.preferredFulfillmentProvider || p?.title || String(id).startsWith('GAME-0') || String(id).startsWith('GAME-1')) {
+    if (
+      p?.customPrimaryPrice !== undefined ||
+      p?.customSecondaryPrice !== undefined ||
+      p?.preferredFulfillmentProvider ||
+      p?.title ||
+      p?.isBlackFriday !== undefined ||
+      p?.offerPct ||
+      p?.offerBadge ||
+      String(id).startsWith('GAME-0') ||
+      String(id).startsWith('GAME-1')
+    ) {
       priorityEntries.push([id, p])
     } else {
       regularEntries.push([id, p])
@@ -1801,7 +1877,7 @@ export const useAdminStore = defineStore('admin', {
     supportTickets: loadDb(DB_KEYS.SUPPORT_TICKETS, []),
     marketingCampaign: (() => {
       const stored = loadDb(DB_KEYS.MARKETING_CAMPAIGN, null)
-      return stored && typeof stored === 'object' ? { ...DEFAULT_MARKETING_CAMPAIGN, ...stored } : { ...DEFAULT_MARKETING_CAMPAIGN }
+      return sanitizePostBlackFridayCampaign(stored)
     })(),
     discountUsers: loadDb(DB_KEYS.DISCOUNT_USERS, []),
     discountApplications: loadDb(DB_KEYS.DISCOUNT_APPLICATIONS, []),
@@ -3084,7 +3160,7 @@ export const useAdminStore = defineStore('admin', {
       const applyHubData = (hub) => {
         if (!hub || typeof hub !== 'object') return
         if (hub.campaign && typeof hub.campaign === 'object') {
-          this.marketingCampaign = { ...DEFAULT_MARKETING_CAMPAIGN, ...hub.campaign }
+          this.marketingCampaign = sanitizePostBlackFridayCampaign(hub.campaign)
           this.persist(DB_KEYS.MARKETING_CAMPAIGN)
         }
         if (hub.discountUsersById && typeof hub.discountUsersById === 'object') {
@@ -5860,15 +5936,38 @@ export const useAdminStore = defineStore('admin', {
       this.persist(DB_KEYS.GAMING_PRODUCTS)
       return true
     },
-    setGamingBlackFridayConfig(gameId, isBlackFriday, offerPct = 60) {
+    setGamingOfferConfig(gameId, isOffer, offerPct = 35, customOfferPrice = null, offerBadge = '') {
       const idx = this.gamingProducts.findIndex(g => g.id === gameId)
       if (idx === -1) return false
       const game = { ...this.gamingProducts[idx] }
-      game.isBlackFriday = Boolean(isBlackFriday)
-      if (Boolean(isBlackFriday)) {
-        game.offerPct = Math.min(90, Math.max(5, Number(offerPct || game.offerPct || 60)))
+      const nextActive = Boolean(isOffer)
+      game.isBlackFriday = nextActive
+      if (nextActive) {
+        game.offerPct = Math.min(90, Math.max(5, Number(offerPct || game.offerPct || 35)))
+        if (customOfferPrice !== null && customOfferPrice !== undefined && customOfferPrice !== '') {
+          const parsedCustom = Math.round(Number(customOfferPrice))
+          if (parsedCustom > 0) {
+            game.customPrimaryPrice = parsedCustom
+          } else {
+            delete game.customPrimaryPrice
+          }
+        }
+        const cleanBadge = String(offerBadge || '').trim()
+        if (cleanBadge) {
+          game.offerBadge = cleanBadge
+          game.badge = cleanBadge
+        } else if (!game.badge || game.badge === 'DISPONIBLE' || /black\s*friday/i.test(String(game.badge))) {
+          game.badge = '🔥 EN OFERTA'
+        }
       } else {
         delete game.offerPct
+        delete game.offerBadge
+        if (customOfferPrice === 0 || customOfferPrice === false) {
+          delete game.customPrimaryPrice
+        }
+        if (/black\s*friday|en\s*oferta|^oferta$/i.test(String(game.badge || ''))) {
+          game.badge = 'DISPONIBLE'
+        }
       }
       this.gamingProducts = [
         ...this.gamingProducts.slice(0, idx),
@@ -5878,7 +5977,12 @@ export const useAdminStore = defineStore('admin', {
       this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
       invalidateGamingCache()
       this.persist(DB_KEYS.GAMING_PRODUCTS)
+      this.persistStoreSettings().catch(() => {})
       return true
+    },
+
+    setGamingBlackFridayConfig(gameId, isBlackFriday, offerPct = 35, customOfferPrice = null, offerBadge = '') {
+      return this.setGamingOfferConfig(gameId, isBlackFriday, offerPct, customOfferPrice, offerBadge)
     },
     addGamingProduct(newGame) {
       if (!newGame.id) {
@@ -6825,6 +6929,7 @@ export const useAdminStore = defineStore('admin', {
         ...DEFAULT_MARKETING_CAMPAIGN,
         ...(this.marketingCampaign || {}),
         ...updates,
+        postBfMigratedV1: true,
         maxCombinedDiscountPct: Math.min(70, Math.max(5, Number(updates.maxCombinedDiscountPct ?? this.marketingCampaign?.maxCombinedDiscountPct ?? 35))),
         updatedAt: new Date().toISOString()
       }

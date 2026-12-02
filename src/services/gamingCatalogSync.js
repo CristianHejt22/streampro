@@ -240,7 +240,7 @@ export function mergeLiveScrapedBatchesIntoCatalog(currentCatalog = [], sourceBa
           platform: item.platform || 'PS5',
           category,
           subcategory,
-          badge: item.isBlackFriday ? 'BLACK FRIDAY' : inferGamingBadge(item.title, item.platform),
+          badge: item.isBlackFriday ? '🔥 EN OFERTA' : inferGamingBadge(item.title, item.platform),
           image: item.image && item.image.startsWith('http') ? item.image : FALLBACK_GAME_IMG,
           ...(item.isBlackFriday ? { isBlackFriday: true, offerPct: item.offerPct || 25 } : {}),
           providers: {
