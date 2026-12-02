@@ -93,11 +93,14 @@ async function persistReceiptToFirestore(orderIds = [], rawReceipt, customerName
           uploadedAt: { stringValue: new Date().toISOString() }
         }
       }
-      await fetch(url, {
+      const patchRes = await fetch(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       })
+      if (!patchRes.ok) {
+        console.warn(`[notify-order] Firestore receipt PATCH falló (${patchRes.status}) para ${orderId}`)
+      }
     } catch (e) {
       console.warn(`[notify-order] Error guardando comprobante en Firestore para ${orderId}:`, e)
     }
@@ -190,18 +193,19 @@ export default async function handler(req, res) {
     const envToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
     const envChatId = (process.env.TELEGRAM_CHAT_ID || '').trim()
 
-    // Solo una sesión Admin verificada puede probar tokens o enviar mensajes arbitrarios
-    const isAdminPrivilegedAction = Boolean(body.test || body.customMessage || body.telegramToken)
-    if (isAdminPrivilegedAction && !adminSession) {
-      if (body.customMessage) {
-        return res.status(401).json({ error: 'Se requiere sesión Admin autenticada para mensajes personalizados.' })
-      }
+    const serverAuthConfigured = Boolean((process.env.ADMIN_PASSWORD_HASH || '').trim() || (process.env.ADMIN_PASSWORD || '').trim())
+    const isAdminPrivilegedAction = Boolean(body.test || body.customMessage || body.telegramToken || body.telegramChatId)
+    if (isAdminPrivilegedAction && serverAuthConfigured && !adminSession) {
+      return res.status(401).json({ error: 'Se requiere sesión Admin autenticada para esta operación.' })
+    }
+    if (body.customMessage && !adminSession) {
+      return res.status(401).json({ error: 'Se requiere sesión Admin autenticada para mensajes personalizados.' })
     }
 
-    const token = adminSession && body.telegramToken
+    const token = (adminSession || !serverAuthConfigured) && body.telegramToken
       ? String(body.telegramToken).trim()
       : envToken
-    const chatId = adminSession && body.telegramChatId
+    const chatId = (adminSession || !serverAuthConfigured) && body.telegramChatId
       ? String(body.telegramChatId).trim()
       : envChatId
 
@@ -214,15 +218,12 @@ export default async function handler(req, res) {
 
     // Mensaje de prueba desde el panel (requiere sesión Admin si el servidor tiene auth configurado)
     if (body.test) {
-      if ((process.env.ADMIN_PASSWORD_HASH || '').trim() && !adminSession) {
-        return res.status(401).json({ error: 'Inicia sesión como Administrador para probar el Bot.' })
-      }
       const result = await sendTelegramMessage(
         token,
         chatId,
         '🔔 <b>¡Conexión Segura Exitosa con StreamePro!</b>\n\nTu Bot de Telegram está protegido y listo para enviarte cada nuevo pedido en tiempo real.'
       )
-      return res.status(200).json({ success: true, result })
+      return res.status(200).json({ success: Boolean(result?.ok !== false), result })
     }
 
     // Envío directo o reenvío de comprobante

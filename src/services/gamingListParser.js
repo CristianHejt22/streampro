@@ -531,9 +531,10 @@ export function applyGamingBatchUpdate(analyzedItems, existingGamingProducts, pr
       const newId = `GAME-OFFER-${Date.now().toString().slice(-5)}-${Math.floor(Math.random() * 900 + 100)}`
       const title = item.cleanTitle || item.rawTitle
       const slug = title.toLowerCase().replace(/[^a-z0-9]/g, '-')
-      const taxonomy = inferGamingTaxonomy(title)
+      const itemPlatform = item.platform || 'PS4 / PS5'
+      const taxonomy = inferGamingTaxonomy(title, itemPlatform)
       const officialImage = resolveOfficialGameImage(title, existingGamingProducts)
-      const dynamicBadge = inferGamingBadge(title)
+      const dynamicBadge = inferGamingBadge(title, itemPlatform)
 
       const pArgCost = licenseType === 'primary' ? item.newWholesaleCost : Math.round(item.newWholesaleCost * 1.5)
       const pSecCost = licenseType === 'secondary' ? item.newWholesaleCost : Math.round(item.newWholesaleCost * 0.5)

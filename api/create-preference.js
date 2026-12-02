@@ -41,6 +41,8 @@ export default async function handler(req, res) {
     const {
       items = [],
       orderId,
+      walletAmountApplied = 0,
+      returnShopSlug = '',
       payerName = '',
       payerEmail = '',
       payerPhone = '',
@@ -73,7 +75,7 @@ export default async function handler(req, res) {
     }
 
     const cleanOrderId = String(orderId || `ORD-${Date.now().toString().slice(-6)}`).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48)
-    const validation = await validateCheckoutItemsSecurity(items, req, cleanOrderId)
+    const validation = await validateCheckoutItemsSecurity(items, req, cleanOrderId, { walletAmountApplied: Number(walletAmountApplied || 0) })
     if (!validation.valid) {
       return res.status(400).json({
         error: validation.error || 'Error de validación en los precios del carrito.',
@@ -87,6 +89,8 @@ export default async function handler(req, res) {
     })
 
     const safeOrigin = isOriginAllowed(origin) ? String(origin).replace(/\/$/, '') : 'https://streamepro.me'
+    const cleanSlug = String(returnShopSlug || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48)
+    const returnBase = cleanSlug ? `${safeOrigin}/${encodeURIComponent(cleanSlug)}` : `${safeOrigin}/`
     const mpItems = validation.sanitizedItems.map((item, idx) => ({
       id: item.id || `ITEM-${idx + 1}`,
       title: String(item.title || 'Servicio Digital StreamePro').slice(0, 255),
@@ -110,9 +114,9 @@ export default async function handler(req, res) {
           }
         },
         back_urls: {
-          success: `${safeOrigin}/?mp_status=approved&order_id=${cleanOrderId}`,
-          pending: `${safeOrigin}/?mp_status=pending&order_id=${cleanOrderId}`,
-          failure: `${safeOrigin}/?mp_status=failure&order_id=${cleanOrderId}`
+          success: `${returnBase}?mp_status=approved&order_id=${cleanOrderId}`,
+          pending: `${returnBase}?mp_status=pending&order_id=${cleanOrderId}`,
+          failure: `${returnBase}?mp_status=failure&order_id=${cleanOrderId}`
         },
         auto_return: 'approved',
         notification_url: 'https://streamepro.me/api/mp-webhook',

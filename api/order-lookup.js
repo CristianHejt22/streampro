@@ -36,13 +36,14 @@ function decodeFirestoreDoc(doc) {
   return out
 }
 
-function sanitizeOrderForClientPortal(order) {
+function sanitizeOrderForClientPortal(order, orderType = 'digital') {
   if (!order || typeof order !== 'object') return null
   return {
     id: order.id || '',
+    orderType: order.orderType || orderType,
     clientNumber: order.clientNumber || order.customerNumber || '',
     customerName: order.customerName || '',
-    platform: order.platform || order.serviceName || '',
+    platform: order.platform || order.serviceName || order.itemsSummary || '',
     planLabel: order.planLabel || '',
     status: order.status || 'pending',
     total: Number(order.total || order.clientPrice || order.amount || 0),
@@ -52,6 +53,82 @@ function sanitizeOrderForClientPortal(order) {
     receiptStatus: order.receiptStatus || '',
     paymentMethod: order.paymentMethod || ''
   }
+}
+
+async function runCollectionLookup(projectId, collectionId, rawQuery, digits) {
+  const out = []
+  try {
+    const directRes = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${collectionId}/${encodeURIComponent(rawQuery)}`,
+      { signal: AbortSignal.timeout(4000) }
+    )
+    if (directRes.ok) {
+      const doc = await directRes.json()
+      const decoded = decodeFirestoreDoc(doc)
+      if (decoded) out.push(decoded)
+    }
+  } catch {}
+
+  if (out.length === 0) {
+    try {
+      const queryUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents:runQuery`
+      const upperCode = rawQuery.toUpperCase()
+      const fieldFilters = []
+      if (/^(CLI|ORD|SP|PED)-/i.test(rawQuery)) {
+        fieldFilters.push(
+          { fieldFilter: { field: { fieldPath: 'clientNumber' }, op: 'EQUAL', value: { stringValue: upperCode } } },
+          { fieldFilter: { field: { fieldPath: 'customerNumber' }, op: 'EQUAL', value: { stringValue: upperCode } } }
+        )
+      }
+      for (const structQuery of fieldFilters) {
+        const res = await fetch(queryUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId }],
+              where: structQuery,
+              limit: 10
+            }
+          }),
+          signal: AbortSignal.timeout(4000)
+        })
+        if (!res.ok) continue
+        const rows = await res.json().catch(() => [])
+        if (Array.isArray(rows)) {
+          rows.forEach(r => {
+            if (r?.document) {
+              const decoded = decodeFirestoreDoc(r.document)
+              if (decoded) out.push(decoded)
+            }
+          })
+        }
+        if (out.length > 0) break
+      }
+
+      if (out.length === 0 && digits.length >= 8) {
+        const listRes = await fetch(
+          `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${collectionId}?pageSize=100`,
+          { signal: AbortSignal.timeout(4000) }
+        )
+        if (listRes.ok) {
+          const listJson = await listRes.json().catch(() => null)
+          const docs = Array.isArray(listJson?.documents) ? listJson.documents : []
+          const tail8 = digits.slice(-8)
+          docs.forEach(d => {
+            const decoded = decodeFirestoreDoc(d)
+            if (!decoded) return
+            const pDigits = String(decoded.customerPhone || decoded.clientPhone || '').replace(/[^0-9]/g, '')
+            if (pDigits.length >= 8 && pDigits.endsWith(tail8)) {
+              out.push(decoded)
+            }
+          })
+        }
+      }
+    } catch {}
+  }
+
+  return out
 }
 
 export default async function handler(req, res) {
@@ -83,32 +160,43 @@ export default async function handler(req, res) {
   }
 
   const body = req.body && typeof req.body === 'object' ? req.body : {}
-  const rawQuery = String(body.query || '').trim()
+  const rawQuery = String(body.query || '').trim().replace(/^#/, '')
   const digits = rawQuery.replace(/[^0-9]/g, '')
+  const isOrderCodeQuery = /^(ORD|CLI|SP|PED|GFT)-?[A-Z0-9-]+$/i.test(rawQuery) && rawQuery.length >= 4
 
-  if (rawQuery.length < 4 && digits.length < 6) {
+  if (!isOrderCodeQuery && digits.length < 8) {
     return res.status(400).json({
-      error: 'Ingresa al menos tu N° de pedido exacto o tus últimos 8 dígitos de WhatsApp.'
+      error: 'Ingresa tu N° de pedido exacto (ej: CLI-1234) o los últimos 8 dígitos de tu WhatsApp.'
     })
   }
 
   try {
     const projectId = OFFICIAL_FIREBASE_CONFIG.projectId
-    const directDocUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/orders/${encodeURIComponent(rawQuery)}`
-    const directRes = await fetch(directDocUrl)
+    const [digitalRaw, physicalRaw] = await Promise.all([
+      runCollectionLookup(projectId, 'orders', rawQuery, digits),
+      runCollectionLookup(projectId, 'physical_orders', rawQuery, digits)
+    ])
 
-    if (directRes.ok) {
-      const json = await directRes.json()
-      const decoded = decodeFirestoreDoc(json)
-      const safeOrder = sanitizeOrderForClientPortal(decoded)
-      return res.status(200).json({
-        success: true,
-        orders: safeOrder ? [safeOrder] : []
-      })
-    }
+    const seen = new Set()
+    const merged = []
+    digitalRaw.forEach(o => {
+      const safe = sanitizeOrderForClientPortal(o, 'digital')
+      if (safe && safe.id && !seen.has(safe.id)) {
+        seen.add(safe.id)
+        merged.push(safe)
+      }
+    })
+    physicalRaw.forEach(o => {
+      const safe = sanitizeOrderForClientPortal(o, 'physical')
+      if (safe && safe.id && !seen.has(safe.id)) {
+        seen.add(safe.id)
+        merged.push(safe)
+      }
+    })
 
-    return res.status(200).json({ success: true, orders: [] })
-  } catch (err) {
-    return res.status(500).json({ error: err?.message || 'Error consultando pedido' })
+    merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    return res.status(200).json({ success: true, orders: merged.slice(0, 15) })
+  } catch {
+    return res.status(500).json({ error: 'Error al consultar el estado del pedido.' })
   }
 }

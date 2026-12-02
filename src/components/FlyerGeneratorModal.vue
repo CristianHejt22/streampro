@@ -2196,19 +2196,28 @@ const exportWithHtmlToImage = (node) => {
 // ==========================================
 function getReelsPayload() {
   const isGamer = flyerProductType.value === 'gaming'
+  const isCombo = flyerProductType.value === 'combo'
+  const isPhysical = flyerProductType.value === 'physical'
   const selGame = selectedGamingProduct.value
+  const selCombo = selectedComboProduct.value
+  const selPhys = selectedPhysicalProduct.value
   return {
-    itemType: isGamer ? 'gaming' : (flyerProductType.value === 'physical' ? 'physical' : (flyerProductType.value === 'combo' ? 'combo' : 'streaming')),
-    id: isGamer ? (selGame?.id || '') : '',
+    itemType: isGamer ? 'gaming' : (isPhysical ? 'physical' : (isCombo ? 'combo' : 'streaming')),
+    id: isGamer ? (selGame?.id || '') : (isCombo ? (selCombo?.id || '') : (isPhysical ? (selPhys?.id || '') : '')),
     gameId: isGamer ? (selGame?.id || '') : '',
     title: displayTitle.value,
     subtitle: displaySubtitle.value,
     price: Number(displayPriceNumeric.value || 0),
+    promoPrice: Number(displayPriceNumeric.value || 0),
     originalPrice: Number(displayOriginalPrice.value || 0),
+    regularPrice: Number(displayOriginalPrice.value || 0),
+    packages: isCombo,
+    services: isCombo ? (selCombo?.services || true) : undefined,
     effectivePrimaryPrice: isGamer ? (selGame?.effectivePrimaryPrice || selGame?.primaryPrice || displayPriceNumeric.value) : undefined,
     effectiveSecondaryPrice: isGamer ? (selGame?.effectiveSecondaryPrice || selGame?.secondaryPrice || undefined) : undefined,
     badge: headlineBadge.value,
     license: selectedGamingLicense.value,
+    licenseType: selectedGamingLicense.value,
     platform: selectedGamingPlatform.value || selectedPlatform.value,
     image: effectiveCoverImage.value,
     phone: effectiveContactPhone.value,

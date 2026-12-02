@@ -9,6 +9,34 @@
  * - Límite de concurrencia global entre hosts diferentes (máx 2)
  */
 
+function isSafeRedirectTarget(targetUrl) {
+  try {
+    const parsed = new URL(targetUrl)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host === '::1' ||
+      host === '::' ||
+      /^(fc|fd)[0-9a-f]{2}:/i.test(host) ||
+      /^fe[89ab][0-9a-f]:/i.test(host) ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 const USER_AGENT_BOT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
@@ -207,11 +235,31 @@ export class PoliteHostScheduler {
           if (cachedMeta.lastModified) headers['If-Modified-Since'] = cachedMeta.lastModified
         }
 
-        const res = await fetch(url, {
-          method: options.method || 'GET',
-          headers,
-          signal: AbortSignal.timeout(timeoutMs)
-        })
+        let currentUrl = url
+        let res = null
+        for (let hops = 0; hops < 3; hops++) {
+          res = await fetch(currentUrl, {
+            method: options.method || 'GET',
+            headers,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(timeoutMs)
+          })
+          if (res.status >= 300 && res.status < 400) {
+            const loc = res.headers?.get?.('location')
+            if (!loc) break
+            const nextUrl = new URL(loc, currentUrl).toString()
+            if (!isSafeRedirectTarget(nextUrl)) {
+              state.circuitOpen = true
+              state.circuitOpenedAt = Date.now()
+              state.blockedStatus = 403
+              state.circuitReason = `Redirección insegura bloqueada (${nextUrl})`
+              return { ok: false, status: 403, circuitOpen: true, error: state.circuitReason }
+            }
+            currentUrl = nextUrl
+            continue
+          }
+          break
+        }
         state.lastFinishAt = Date.now()
 
         if (res.status === 304 && cachedMeta?.bodyText !== undefined) {

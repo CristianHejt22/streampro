@@ -407,6 +407,7 @@ export const CLEAN_PRICING_CATALOG = {
 export function createStarterAccountForPlatform(platform, index = 1) {
   const profileCounts = {
     Netflix: 4,
+    'Netflix Perfil Extra': 1,
     Max: 4,
     'Disney+': 4,
     Spotify: 4,
@@ -417,6 +418,7 @@ export function createStarterAccountForPlatform(platform, index = 1) {
 
   const costs = {
     Netflix: 18500,
+    'Netflix Perfil Extra': 8000,
     Max: 14000,
     'Disney+': 15000,
     Spotify: 9000,
@@ -505,14 +507,26 @@ export function getCleanDatabaseSeed() {
     }
   ]
 
-  const cleanPhysicalProducts = physicalProductsData.map(p => ({
-    ...p,
-    image: p.image?.startsWith('http') ? p.image : `https://tua.ar/${p.image}`,
-    priceNumeric: parseInt(p.price?.replace(/[$. ]/g, '').replace(',', '') || '0') / 100 || 0,
-    stock: p.stock || 20
-  }))
+  const cleanPhysicalProducts = physicalProductsData.map(p => {
+    const rawStr = String(p.price || '0').trim()
+    const cleanNumStr = rawStr.replace(/[^0-9.,]/g, '')
+    let parsedNum = Number(p.priceNumeric || 0)
+    if (!parsedNum && cleanNumStr) {
+      if (cleanNumStr.includes(',')) {
+        parsedNum = parseFloat(cleanNumStr.split('.').join('').replace(',', '.')) || 0
+      } else {
+        parsedNum = parseFloat(cleanNumStr.split('.').join('')) || 0
+      }
+    }
+    return {
+      ...p,
+      image: !p.image ? '' : (p.image.startsWith('http') || p.image.startsWith('/') ? p.image : `https://tua.ar/${p.image}`),
+      priceNumeric: Math.round(parsedNum),
+      stock: p.stock ?? 20
+    }
+  })
 
-  const cleanPhysicalCategories = physicalCategoriesData.filter(c => parseInt(c.cantidad || '0') > 0)
+  const cleanPhysicalCategories = physicalCategoriesData.filter(c => c.adminOnly || parseInt(c.cantidad || '0') > 0)
 
   const starterPackages = [
     {
@@ -521,14 +535,15 @@ export function getCleanDatabaseSeed() {
       description: 'Las 3 plataformas líderes de series, cine y estrenos en calidad Ultra HD.',
       badge: '🔥 25% OFF - RECOMENDADO',
       services: [
-        { platform: 'Prime Video', planKey: '1_perfil', planLabel: '1 Pantalla HD', units: 1, regularPrice: 4800, cost: 1500 },
+        { platform: 'Prime Video', planKey: '1_perfil', planLabel: '1 Pantalla HD', units: 1, regularPrice: 4200, cost: 1500 },
         { platform: 'Max', planKey: '1_perfil', planLabel: '1 Pantalla Platino', units: 1, regularPrice: 6000, cost: 2000 },
         { platform: 'Disney+', planKey: '1_perfil', planLabel: '1 Pantalla VIP', units: 1, regularPrice: 7200, cost: 2000 }
       ],
-      originalPrice: 21700,
-      promoPrice: 16250,
-      providerCost: 8300,
-      resellerProfit: 2950,
+      originalPrice: 17400,
+      promoPrice: 13050,
+      providerCost: 5500,
+      resellerProfit: 2800,
+      discountPercent: 25,
       createdBy: 'provider',
       resellerId: 'ALL',
       active: true,
@@ -544,10 +559,11 @@ export function getCleanDatabaseSeed() {
         { platform: 'Max', planKey: '1_perfil', planLabel: '1 Pantalla Platino', units: 1, regularPrice: 6000, cost: 2000 },
         { platform: 'Spotify', planKey: '1_perfil', planLabel: '1 Slot Familiar', units: 1, regularPrice: 3800, cost: 1500 }
       ],
-      originalPrice: 12300,
-      promoPrice: 9850,
-      providerCost: 5800,
-      resellerProfit: 2050,
+      originalPrice: 9800,
+      promoPrice: 7850,
+      providerCost: 3500,
+      resellerProfit: 1600,
+      discountPercent: 20,
       createdBy: 'provider',
       resellerId: 'ALL',
       active: true,

@@ -130,6 +130,62 @@ async function runPool(items, concurrency, fn) {
   return results
 }
 
+function parseDgsProductsFromScript(jsText = '') {
+  const assignMatch = String(jsText || '').match(/\bDGS_PRODUCTS\s*=\s*/)
+  if (!assignMatch) return []
+  const startSearch = assignMatch.index + assignMatch[0].length
+  const bracketStart = jsText.indexOf('[', startSearch)
+  if (bracketStart === -1) return []
+
+  let depth = 0
+  let inString = false
+  let quoteChar = ''
+  let escaped = false
+  let endIndex = -1
+
+  for (let i = bracketStart; i < jsText.length; i++) {
+    const ch = jsText[i]
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (inString) {
+      if (ch === '\\') escaped = true
+      else if (ch === quoteChar) inString = false
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      inString = true
+      quoteChar = ch
+      continue
+    }
+    if (ch === '[') depth++
+    else if (ch === ']') {
+      depth--
+      if (depth === 0) {
+        endIndex = i
+        break
+      }
+    }
+  }
+
+  if (endIndex === -1) return []
+  const rawArraySlice = jsText.slice(bracketStart, endIndex + 1)
+  try {
+    const parsed = JSON.parse(rawArraySlice)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    // Fallback seguro para trailing commas sin usar eval/Function
+    const normalized = rawArraySlice.replace(/,\s*([}\]])/g, '$1')
+    try {
+      const parsed = JSON.parse(normalized)
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  }
+}
+
 /**
  * 1. Digital Games Shop — 14.200+ juegos PS5 / PS4 / PS3 + Vulcan CDN PS Store
  */
@@ -144,9 +200,7 @@ async function scrapeDigitalGamesShop() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const jsText = await res.text()
 
-    const windowObj = {}
-    new Function('window', jsText)(windowObj)
-    const rawList = windowObj.DGS_PRODUCTS || []
+    const rawList = parseDgsProductsFromScript(jsText)
 
     const psCatalog = []
     const psImageMap = new Map()

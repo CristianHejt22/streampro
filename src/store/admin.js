@@ -6,7 +6,6 @@ import gamingSubcategoriesData from '../assets/gamingSubcategories.json'
 import {
   loadDb,
   saveDb,
-  saveDbSilent,
   DB_KEYS,
   clearDbAll,
   broadcastDbChange,
@@ -32,7 +31,6 @@ import {
   maskPhonePublic,
   normalizePromoCode,
   computePromoDiscountBreakdown,
-  computeReferrerRewardBreakdown,
   buildDefaultGiveawayFormalities,
   buildDiscountProgramFormalities
 } from '../utils/marketing'
@@ -49,7 +47,7 @@ import { applyGamingBatchUpdate } from '../services/gamingListParser'
 import { CANONICAL_GAMING_CATEGORY_ORDER, resolveNormalizedGamingTaxonomy, isTopOrFeaturedBadge } from '../services/gamingTaxonomy'
 import { CLEAN_PRICING_CATALOG, createStarterAccountForPlatform, getCleanStarterInventory, applyPristineDatabase } from '../services/cleanDatabaseSeed'
 import { getFreshOfficialCombos, calculatePackageFromCatalog } from '../services/officialCombosData'
-import { INITIAL_CUSTOMER_REVIEWS, TRUST_METRICS, getFreshCustomerReviews } from '../services/customerReviewsData'
+import { INITIAL_CUSTOMER_REVIEWS, getFreshCustomerReviews } from '../services/customerReviewsData'
 import { STREAMING_BRAND_METADATA, getStreamingBrandMeta } from '../services/streamingBrandMeta'
 import { 
   initFirebase, 
@@ -84,11 +82,13 @@ import {
   fetchMarketingHubFromFirebase,
   listenToMarketingHub,
   fetchGiveawayEntriesFromFirebase,
-  listenToGiveawayEntries,
-  testFirebaseConnection 
+  listenToGiveawayEntries
 } from '../services/firebase'
 
 let _marketingHubListenersStarted = false
+let _cloudSyncStarted = false
+let _storeSettingsSyncStarted = false
+let _resellersListenerStarted = false
 let _loadedBaseGamingData = null
 let _gamingCatalogPromise = null
 let _cachedGamingResult = null
@@ -484,7 +484,7 @@ function capOverridesForCloud(overrides, maxBytes = 620000) {
   }
   const cappedPatches = {}
   let approxSize = JSON.stringify({
-    customGames: (overrides.customGames || []).slice(0, 120),
+    customGames: (overrides.customGames || []).slice(0, 450),
     deletedIds: overrides.deletedIds || []
   }).length
   for (const [id, p] of [...priorityEntries, ...regularEntries]) {
@@ -593,7 +593,6 @@ export const DEFAULT_PLATFORM_PLANS = {
       'Renovación mes a mes misma cuenta (COMPLETAS).',
       'Individuales recambiable.'
     ],
-    warranty: 'Garantía oficial y soporte directo.',
     plans: {
       '1_perfil': {
         label: '1 Perfil Ultra HD 4K (1 Dispositivo)',
@@ -1655,16 +1654,17 @@ export const useAdminStore = defineStore('admin', {
           o.orderType = 'gaming'
           o.category = 'Videojuegos Digitales'
           if (!o.gamePlatform) o.gamePlatform = 'PS4 / PS5'
-          
+          const platStr = String(o.platform || '').trim()
+
           if (!o.gameTitle) {
-            if (o.platform && !['PS4 / PS5', 'PS4', 'PS5', 'PlayStation'].includes(o.platform.trim())) {
-              o.gameTitle = o.platform.replace(/\s*\((PS4|PS5|PS4\s*\/\s*PS5|PlayStation)\)/i, '').trim()
+            if (platStr && !['PS4 / PS5', 'PS4', 'PS5', 'PlayStation'].includes(platStr)) {
+              o.gameTitle = platStr.replace(/\s*\((PS4|PS5|PS4\s*\/\s*PS5|PlayStation)\)/i, '').trim()
             } else {
               o.gameTitle = 'Juego PlayStation (Pendiente Asignar Nombre)'
             }
           }
 
-          if (o.gameTitle && ['PS4 / PS5', 'PS4', 'PS5', 'PlayStation'].includes(o.platform.trim())) {
+          if (o.gameTitle && (!platStr || ['PS4 / PS5', 'PS4', 'PS5', 'PlayStation'].includes(platStr))) {
             o.platform = `${o.gameTitle} (${o.gamePlatform})`
           }
           return o
@@ -1747,13 +1747,22 @@ export const useAdminStore = defineStore('admin', {
       const stored = loadDb(DB_KEYS.PACKAGES, null)
       const freshOfficial = getFreshOfficialCombos()
       if (stored && Array.isArray(stored) && stored.length > 0) {
-        // Combinar asegurando que los 32 combos oficiales tengan los precios de 1 pantalla actualizados
         const merged = stored.map(p => {
-          const officialMatch = freshOfficial.find(f => f.id === p.id || f.sku === p.sku)
+          const officialMatch = freshOfficial.find(f => f.id === p.id || (p.sku && f.sku === p.sku))
           if (officialMatch && !p.isManualPrice) {
-            return { ...officialMatch, image: p.image || officialMatch.image || '/flyers/combos/combo-default.jpg', active: p.active !== false }
+            return {
+              ...officialMatch,
+              image: p.image || officialMatch.image || '/flyers/combos/combo-default.jpg',
+              options: (Array.isArray(p.options) && p.options.length > 0 && (!officialMatch.options || officialMatch.options.length === 0)) ? p.options : officialMatch.options,
+              active: p.active !== false
+            }
           }
           return { ...p, image: p.image || '/flyers/combos/combo-default.jpg' }
+        })
+        freshOfficial.forEach(off => {
+          if (!merged.some(m => m.id === off.id || (off.sku && m.sku === off.sku))) {
+            merged.push(off)
+          }
         })
         saveDb(DB_KEYS.PACKAGES, merged)
         return merged
@@ -1884,19 +1893,23 @@ export const useAdminStore = defineStore('admin', {
     discountCreditsLog: loadDb(DB_KEYS.DISCOUNT_CREDITS_LOG, []),
     giveaways: (() => {
       const loaded = loadDb(DB_KEYS.GIVEAWAYS, [])
-      const isAllProduction = Array.isArray(loaded) && loaded.length === DEFAULT_PRODUCTION_GIVEAWAYS.length && loaded.every(g => g.id && g.id.startsWith('SPRO-GIVEAWAY-'))
-      if (isAllProduction) return loaded
-      // Purgar pruebas anteriores y garantizar los 3 sorteos oficiales de producción
-      saveDb(DB_KEYS.GIVEAWAYS, DEFAULT_PRODUCTION_GIVEAWAYS)
-      return DEFAULT_PRODUCTION_GIVEAWAYS
+      const validLoaded = Array.isArray(loaded)
+        ? loaded.filter(g => g && g.id && (g.id.startsWith('SPRO-GIVEAWAY-') || g.id.startsWith('SOR-')))
+        : []
+      const mapById = new Map(validLoaded.map(g => [g.id, g]))
+      DEFAULT_PRODUCTION_GIVEAWAYS.forEach(def => {
+        if (!mapById.has(def.id)) mapById.set(def.id, { ...def })
+      })
+      const merged = Array.from(mapById.values())
+      if (JSON.stringify(loaded) !== JSON.stringify(merged)) {
+        saveDb(DB_KEYS.GIVEAWAYS, merged)
+      }
+      return merged
     })(),
     giveawayEntries: (() => {
       const entries = loadDb(DB_KEYS.GIVEAWAY_ENTRIES, [])
       if (!Array.isArray(entries)) return []
-      const prodIds = new Set(DEFAULT_PRODUCTION_GIVEAWAYS.map(g => g.id))
-      const cleanEntries = entries.filter(e => e && prodIds.has(e.giveawayId))
-      saveDb(DB_KEYS.GIVEAWAY_ENTRIES, cleanEntries)
-      return cleanEntries
+      return entries.filter(e => e && e.giveawayId && (e.giveawayId.startsWith('SPRO-GIVEAWAY-') || e.giveawayId.startsWith('SOR-')))
     })(),
     customerReviews: (() => {
       const stored = loadDb(DB_KEYS.CUSTOMER_REVIEWS, null)
@@ -2287,7 +2300,7 @@ export const useAdminStore = defineStore('admin', {
     },
 
     platformStockSummary: (state) => {
-      const platforms = ['Netflix', 'Max', 'Disney+', 'Spotify', 'IPTV', 'Prime Video', 'YouTube Premium']
+      const platforms = ['Netflix', 'Netflix Perfil Extra', 'Max', 'Disney+', 'Spotify', 'IPTV', 'Prime Video', 'YouTube Premium']
       const summary = {}
       platforms.forEach(plat => {
         const accounts = (state.inventory || []).filter(i => i.platform === plat)
@@ -2582,14 +2595,15 @@ export const useAdminStore = defineStore('admin', {
             rem.orderType = 'gaming'
             rem.category = 'Videojuegos Digitales'
             if (!rem.gamePlatform) rem.gamePlatform = 'PS4 / PS5'
+            const pStr = String(rem.platform || '').trim()
             if (!rem.gameTitle) {
-              if (rem.platform && !['PS4 / PS5', 'PS4', 'PS5', 'PlayStation'].includes(rem.platform.trim())) {
-                rem.gameTitle = rem.platform.replace(/\s*\((PS4|PS5|PS4\s*\/\s*PS5|PlayStation)\)/i, '').trim()
+              if (pStr && !['PS4 / PS5', 'PS4', 'PS5', 'PlayStation'].includes(pStr)) {
+                rem.gameTitle = pStr.replace(/\s*\((PS4|PS5|PS4\s*\/\s*PS5|PlayStation)\)/i, '').trim()
               } else {
                 rem.gameTitle = 'Juego PlayStation (Pendiente Asignar Nombre)'
               }
             }
-            if (rem.gameTitle && ['PS4 / PS5', 'PS4', 'PS5', 'PlayStation'].includes(rem.platform.trim())) {
+            if (rem.gameTitle && (!pStr || ['PS4 / PS5', 'PS4', 'PS5', 'PlayStation'].includes(pStr))) {
               rem.platform = `${rem.gameTitle} (${rem.gamePlatform})`
             }
           } else {
@@ -2635,6 +2649,14 @@ export const useAdminStore = defineStore('admin', {
         if (updatedUsers > 0) this.persist(DB_KEYS.REGISTERED_USERS)
 
         remoteApps.forEach(rem => {
+          if (rem.status === 'deleted') {
+            const delIdx = this.resellerApplications.findIndex(a => a.id === rem.id)
+            if (delIdx !== -1) {
+              this.resellerApplications.splice(delIdx, 1)
+              updatedApps++
+            }
+            return
+          }
           const idx = this.resellerApplications.findIndex(a => a.id === rem.id)
           if (idx === -1) {
             this.resellerApplications.unshift(rem)
@@ -2683,6 +2705,9 @@ export const useAdminStore = defineStore('admin', {
 
       // Carga inicial directa de la nube
       this.syncFromCloud().catch(() => {})
+
+      if (_cloudSyncStarted) return
+      _cloudSyncStarted = true
 
       // Escucha en tiempo real de pedidos de Streaming y Videojuegos
       listenToStreamingOrders((remoteOrders) => {
@@ -2770,6 +2795,14 @@ export const useAdminStore = defineStore('admin', {
         if (!remoteApps || remoteApps.length === 0) return
         let updated = false
         remoteApps.forEach(rem => {
+          if (rem.status === 'deleted') {
+            const delIdx = this.resellerApplications.findIndex(a => a.id === rem.id)
+            if (delIdx !== -1) {
+              this.resellerApplications.splice(delIdx, 1)
+              updated = true
+            }
+            return
+          }
           const idx = this.resellerApplications.findIndex(a => a.id === rem.id)
           if (idx === -1) {
             this.resellerApplications.unshift(rem)
@@ -2785,23 +2818,26 @@ export const useAdminStore = defineStore('admin', {
       })
 
       // Escucha en tiempo real de Revendedores Oficiales
-      listenToResellers((remoteResellers) => {
-        if (!remoteResellers || remoteResellers.length === 0) return
-        let updated = false
-        remoteResellers.forEach(rem => {
-          const idx = this.resellers.findIndex(r => r.id === rem.id)
-          if (idx === -1) {
-            this.resellers.push(rem)
-            updated = true
-          } else {
-            this.resellers[idx] = { ...this.resellers[idx], ...rem }
-            updated = true
+      if (!_resellersListenerStarted) {
+        _resellersListenerStarted = true
+        listenToResellers((remoteResellers) => {
+          if (!remoteResellers || remoteResellers.length === 0) return
+          let updated = false
+          remoteResellers.forEach(rem => {
+            const idx = this.resellers.findIndex(r => r.id === rem.id)
+            if (idx === -1) {
+              this.resellers.push(rem)
+              updated = true
+            } else {
+              this.resellers[idx] = { ...this.resellers[idx], ...rem }
+              updated = true
+            }
+          })
+          if (updated) {
+            this.persist(DB_KEYS.RESELLERS)
           }
         })
-        if (updated) {
-          this.persist(DB_KEYS.RESELLERS)
-        }
-      })
+      }
     },
 
     // Gestión de Visibilidad de la Tienda Pública y Tienda de Productos Físicos
@@ -3028,29 +3064,35 @@ export const useAdminStore = defineStore('admin', {
         applyCloudSettings(cloudSettings)
       } catch (e) {}
 
-      // Escucha en tiempo real de cambios en la configuración (activa/desactiva para todos en vivo)
-      listenToStoreSettings((cloudSettings) => {
-        applyCloudSettings(cloudSettings)
-      })
+      if (!_storeSettingsSyncStarted) {
+        _storeSettingsSyncStarted = true
+        // Escucha en tiempo real de cambios en la configuración (activa/desactiva para todos en vivo)
+        listenToStoreSettings((cloudSettings) => {
+          applyCloudSettings(cloudSettings)
+        })
+      }
 
       // Escucha en tiempo real de Revendedores Oficiales para que cualquier cliente / slug resuelva en vivo
-      listenToResellers((remoteResellers) => {
-        if (!remoteResellers || remoteResellers.length === 0) return
-        let updated = false
-        remoteResellers.forEach(rem => {
-          const idx = this.resellers.findIndex(r => r.id === rem.id)
-          if (idx === -1) {
-            this.resellers.push(rem)
-            updated = true
-          } else {
-            this.resellers[idx] = { ...this.resellers[idx], ...rem }
-            updated = true
+      if (!_resellersListenerStarted) {
+        _resellersListenerStarted = true
+        listenToResellers((remoteResellers) => {
+          if (!remoteResellers || remoteResellers.length === 0) return
+          let updated = false
+          remoteResellers.forEach(rem => {
+            const idx = this.resellers.findIndex(r => r.id === rem.id)
+            if (idx === -1) {
+              this.resellers.push(rem)
+              updated = true
+            } else {
+              this.resellers[idx] = { ...this.resellers[idx], ...rem }
+              updated = true
+            }
+          })
+          if (updated) {
+            this.persist(DB_KEYS.RESELLERS)
           }
         })
-        if (updated) {
-          this.persist(DB_KEYS.RESELLERS)
-        }
-      })
+      }
 
       this.initMarketingHubSync().catch(() => {})
     },
@@ -3126,7 +3168,7 @@ export const useAdminStore = defineStore('admin', {
     // Forzar sincronización inmediata y refresco de toda la web
     async forceRefreshEntireWeb() {
       this.persistStoreSettings()
-      broadcastDbChange('ALL', { timestamp: Date.now() })
+      broadcastDbChange('ALL')
       try {
         const overrides = capOverridesForCloud(loadDb(DB_KEYS.GAMING_OVERRIDES, null))
         const physicalOverrides = (Array.isArray(this.physicalProducts) ? this.physicalProducts : [])
@@ -3178,7 +3220,7 @@ export const useAdminStore = defineStore('admin', {
           const prodOnly = gList.filter(g =>
             g &&
             g.id &&
-            g.id.startsWith('SPRO-GIVEAWAY-') &&
+            (g.id.startsWith('SPRO-GIVEAWAY-') || g.id.startsWith('SOR-')) &&
             (g.resellerRef === 'DIRECT' || !g.resellerRef || g.isOfficial === true)
           )
           if (prodOnly.length > 0) {
@@ -4881,6 +4923,9 @@ export const useAdminStore = defineStore('admin', {
         const resellerStore = useResellerStore()
         if (resellerStore.activeResellerId === resellerId) {
           resellerStore.wallet = res.balance
+          if (resellerStore.sessionUser && resellerStore.sessionUser.id === resellerId) {
+            resellerStore.sessionUser.balance = res.balance
+          }
         }
 
         this.sendAlertToReseller({
@@ -4895,6 +4940,7 @@ export const useAdminStore = defineStore('admin', {
 
         this.persist(DB_KEYS.RESELLERS)
         this.persist(DB_KEYS.WALLET_TRANSACTIONS)
+        saveResellerToFirebase(res).catch(() => {})
         return { success: true, newBalance: res.balance, tx }
       }
       return { error: 'Revendedor no encontrado' }
@@ -5005,9 +5051,11 @@ export const useAdminStore = defineStore('admin', {
         : null
       const gamePlatform = isGaming ? (orderData.gamePlatform || 'PS4 / PS5') : null
       
-      let resolvedPlatform = orderData.platform
+      let resolvedPlatform = String(orderData.platform || '').trim()
       if (isGaming && cleanGameTitle) {
-        resolvedPlatform = resolvedPlatform.includes(cleanGameTitle) ? resolvedPlatform : `${cleanGameTitle} (${gamePlatform})`
+        resolvedPlatform = (resolvedPlatform && resolvedPlatform.includes(cleanGameTitle))
+          ? resolvedPlatform
+          : `${cleanGameTitle} (${gamePlatform})`
       }
 
       const newOrder = {
@@ -5252,6 +5300,9 @@ export const useAdminStore = defineStore('admin', {
         const resellerStore = useResellerStore()
         if (resellerStore.activeResellerId === reseller.id) {
           resellerStore.wallet = reseller.balance
+          if (resellerStore.sessionUser && resellerStore.sessionUser.id === reseller.id) {
+            resellerStore.sessionUser.balance = reseller.balance
+          }
         }
 
         this.sendAlertToReseller({
@@ -5266,6 +5317,7 @@ export const useAdminStore = defineStore('admin', {
 
         this.persist(DB_KEYS.RESELLERS)
         this.persist(DB_KEYS.WALLET_TRANSACTIONS)
+        saveResellerToFirebase(reseller).catch(() => {})
       }
 
       // Al confirmar cierre del pedido físico, purgar el comprobante de la mini nube para liberar espacio
@@ -5758,7 +5810,7 @@ export const useAdminStore = defineStore('admin', {
       return reconstructed
     },
 
-    approveResellerApplication(appId, customData = {}) {
+    async approveResellerApplication(appId, customData = {}) {
       const app = this.resellerApplications.find(a => a.id === appId)
       if (!app) return { error: 'Solicitud no encontrada' }
 
@@ -5769,29 +5821,30 @@ export const useAdminStore = defineStore('admin', {
           existing = this.ensureResellerFromApplication(app)
         }
         if (customData.username) existing.username = customData.username.trim().toLowerCase()
-        const plainPassForMessage = customData.password?.trim() || generateSecurePassword(14)
-        if (customData.password || !existing.passwordHash) {
-          hashPasswordPbkdf2(plainPassForMessage)
-            .then(hash => {
-              existing.passwordHash = hash
-              existing.password = ''
-              this.persist(DB_KEYS.RESELLERS)
-              saveResellerToFirebase(existing).catch(() => {})
-            })
-            .catch(() => {})
+        const needsPasswordSet = Boolean(customData.password?.trim() || !existing.passwordHash)
+        const plainPassForMessage = needsPasswordSet
+          ? (customData.password?.trim() || generateSecurePassword(14))
+          : ''
+        if (needsPasswordSet) {
+          existing.passwordHash = await hashPasswordPbkdf2(plainPassForMessage)
+          existing.password = ''
         }
         existing.isActive = true
         this.persist(DB_KEYS.RESELLERS)
         saveResellerToFirebase(existing).catch(() => {})
         return {
           success: true,
-          reseller: existing,
+          reseller: {
+            ...existing,
+            ...(plainPassForMessage ? { temporaryPlainPassword: plainPassForMessage } : {})
+          },
+          temporaryPlainPassword: plainPassForMessage,
           application: app,
           credentialsMessage: `🎉 ¡Felicitaciones ${existing.name}! Tu solicitud como distribuidor en StreamePro ha sido aprobada.\n\n` +
             `🔐 *Tus datos de acceso al Panel Oficial:*\n` +
             `🌐 *Enlace:* https://streamepro.me/crm\n` +
             `👤 *Usuario:* ${existing.username} (o ${existing.id})\n` +
-            `🔑 *Contraseña asignada:* ${customData.password ? plainPassForMessage : '(Solicitar rotación / enlace directo a Administración)'}\n\n` +
+            `🔑 *Contraseña asignada:* ${plainPassForMessage || '(Ya configurada — solicitar rotación a Administración)'}\n\n` +
             `📦 Ya puedes ingresar, ver los costos mayoristas, usar el Generador de Flyers y comenzar a despachar cuentas y tecnología.`
         }
       }
@@ -5806,7 +5859,8 @@ export const useAdminStore = defineStore('admin', {
       // Generar usuario base amigable sin romper acentos
       const cleanName = (app.fullName || 'revendedor').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
       const baseUser = cleanName.replace(/[^a-z0-9]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 15) || `dist_${nextNum}`
-      const initialPassword = customData.password?.trim() || `StreamePro${Math.floor(1000 + Math.random() * 9000)}*`
+      const initialPassword = customData.password?.trim() || generateSecurePassword(14)
+      const passwordHash = await hashPasswordPbkdf2(initialPassword)
       const username = customData.username?.trim().toLowerCase() || baseUser
       const fallbackAlias = `${(app.fullName || 'DIST').split(' ')[0].toUpperCase().replace(/[^A-Z0-9]/g, '') || 'DIST'}.PAGOS.MP`
 
@@ -5815,7 +5869,8 @@ export const useAdminStore = defineStore('admin', {
         name: app.fullName,
         storeName: app.storeName?.trim() || `${app.fullName} Digital`,
         username: username,
-        password: initialPassword,
+        password: '',
+        passwordHash,
         isActive: true,
         contactNumber: app.whatsapp,
         cbuAlias: customData.cbuAlias?.trim() || fallbackAlias,
@@ -5827,35 +5882,45 @@ export const useAdminStore = defineStore('admin', {
         walletHistory: []
       }
 
+      const publicCreatedSummary = {
+        id: newResellerId,
+        name: newReseller.name,
+        storeName: newReseller.storeName,
+        username: newReseller.username,
+        contactNumber: newReseller.contactNumber,
+        isActive: true
+      }
+
       this.resellers.push(newReseller)
       this.persist(DB_KEYS.RESELLERS)
 
       app.status = 'approved'
       app.createdResellerId = newResellerId
-      app.createdReseller = newReseller
+      app.createdReseller = publicCreatedSummary
       app.reviewedAt = new Date().toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
       this.persist(DB_KEYS.RESELLER_APPLICATIONS)
 
       // Sincronizar nuevo revendedor a Firebase Firestore
       saveResellerToFirebase(newReseller).catch(e => console.warn('Fallo sync Firebase nuevo revendedor:', e))
 
-      // Sincronizar actualización de solicitud a Firebase Firestore
+      // Sincronizar actualización de solicitud a Firebase Firestore (sin credenciales)
       updateResellerApplicationInFirebase(app.id, {
         status: 'approved',
         createdResellerId: newResellerId,
-        createdReseller: newReseller,
+        createdReseller: publicCreatedSummary,
         reviewedAt: app.reviewedAt
       }).catch(e => console.warn('Fallo sync Firebase aprobación:', e))
 
       return { 
         success: true, 
-        reseller: newReseller, 
+        reseller: { ...newReseller, temporaryPlainPassword: initialPassword }, 
+        temporaryPlainPassword: initialPassword,
         application: app,
         credentialsMessage: `🎉 ¡Felicitaciones ${newReseller.name}! Tu solicitud como distribuidor en StreamePro ha sido aprobada.\n\n` +
           `🔐 *Tus datos de acceso al Panel Oficial:*\n` +
           `🌐 *Enlace:* https://streamepro.me/crm\n` +
           `👤 *Usuario:* ${newReseller.username} (o ${newReseller.id})\n` +
-          `🔑 *Contraseña:* ${newReseller.password}\n\n` +
+          `🔑 *Contraseña:* ${initialPassword}\n\n` +
           `📦 Ya puedes ingresar, ver los costos mayoristas, usar el Generador de Flyers y comenzar a despachar cuentas y tecnología.`
       }
     },
@@ -5977,7 +6042,7 @@ export const useAdminStore = defineStore('admin', {
       this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
       invalidateGamingCache()
       this.persist(DB_KEYS.GAMING_PRODUCTS)
-      this.persistStoreSettings().catch(() => {})
+      this.persistStoreSettings()
       return true
     },
 
@@ -6902,15 +6967,25 @@ export const useAdminStore = defineStore('admin', {
       this.discountCreditsLog = []
       this.persist(DB_KEYS.DISCOUNT_CREDITS_LOG)
 
+      const discountUsersById = {}
       if (Array.isArray(this.discountUsers)) {
         this.discountUsers.forEach(u => {
           u.creditBalance = 0
           u.pendingCredit = 0
-          u.totalSalesCount = 0
-          u.totalSalesAmount = 0
+          u.usesCount = 0
+          u.totalSalesGenerated = 0
+          u.totalDiscountGiven = 0
+          u.totalRewardEarned = 0
+          u.totalRewardRedeemed = 0
+          u.updatedAt = new Date().toISOString()
+          if (u.id) discountUsersById[u.id] = u
         })
         this.persist(DB_KEYS.DISCOUNT_USERS)
       }
+      saveMarketingHubPatchToFirebase({
+        discountUsersById,
+        creditsLogById: {}
+      }).catch(() => {})
       return { success: true }
     },
 
@@ -7047,15 +7122,11 @@ export const useAdminStore = defineStore('admin', {
         return { error: `El monto supera el crédito disponible ($${Number(target.creditBalance || 0).toLocaleString()}).` }
       }
 
-      target.creditBalance = Math.max(0, Number(target.creditBalance || 0) - redeemAmt)
-      target.totalRewardRedeemed = Number(target.totalRewardRedeemed || 0) + redeemAmt
-      target.updatedAt = new Date().toISOString()
-
       let generatedVoucherCode = null
       if (mode === 'voucher') {
-        const suffix = Date.now().toString().slice(-4)
+        const suffix = `${Date.now().toString(36).slice(-4).toUpperCase()}${Math.floor(10 + Math.random() * 89)}`
         generatedVoucherCode = normalizePromoCode(`CANJE-${target.code}-${suffix}`)
-        this.addPromoCode({
+        const voucherRes = this.addPromoCode({
           code: generatedVoucherCode,
           type: 'fixed',
           value: redeemAmt,
@@ -7064,7 +7135,14 @@ export const useAdminStore = defineStore('admin', {
           maxUses: 1,
           description: `Vale de crédito canjeado por ${target.name} ($${redeemAmt.toLocaleString()} ARS)`
         })
+        if (voucherRes?.error) {
+          return { error: voucherRes.error }
+        }
       }
+
+      target.creditBalance = Math.max(0, Number(target.creditBalance || 0) - redeemAmt)
+      target.totalRewardRedeemed = Number(target.totalRewardRedeemed || 0) + redeemAmt
+      target.updatedAt = new Date().toISOString()
 
       const logEntry = {
         id: `CLG-${Date.now().toString().slice(-6)}`,
@@ -7294,6 +7372,12 @@ export const useAdminStore = defineStore('admin', {
     // SORTEOS OFICIALES, TICKETS & ACTAS TRANSPARENTES
     // ==========================================
     resetToProductionGiveaways() {
+      const defaultIds = new Set(DEFAULT_PRODUCTION_GIVEAWAYS.map(g => g.id))
+      const removedGiveawayIds = (this.giveaways || [])
+        .map(g => g.id)
+        .filter(id => id && !defaultIds.has(id))
+      const oldEntryIds = (this.giveawayEntries || []).map(e => e.id).filter(Boolean)
+
       this.giveaways = DEFAULT_PRODUCTION_GIVEAWAYS.map(g => ({
         ...g,
         formalitiesText: g.formalitiesText || buildDefaultGiveawayFormalities(g)
@@ -7304,6 +7388,12 @@ export const useAdminStore = defineStore('admin', {
       const patch = {}
       this.giveaways.forEach(g => { patch[g.id] = g })
       saveMarketingHubPatchToFirebase({ giveawaysById: patch }).catch(() => {})
+      removedGiveawayIds.forEach(oldId => {
+        deleteMarketingHubMapKeyInFirebase('giveawaysById', oldId).catch(() => {})
+      })
+      oldEntryIds.forEach(entryId => {
+        deleteGiveawayEntryInFirebase(entryId).catch(() => {})
+      })
       return { success: true, count: this.giveaways.length }
     },
     upsertGiveaway(payload = {}) {
@@ -7419,9 +7509,10 @@ export const useAdminStore = defineStore('admin', {
       let hasBackfill = false
 
       const detailed = entries.map(e => {
-        const count = Math.max(1, Number(e.ticketsCount || 1))
-        const startTicket = cursor
-        const endTicket = cursor + count - 1
+        const rawTickets = (e.ticketsCount === undefined || e.ticketsCount === null) ? 1 : Number(e.ticketsCount)
+        const count = Number.isFinite(rawTickets) ? Math.max(0, rawTickets) : 0
+        const startTicket = count > 0 ? cursor : 0
+        const endTicket = count > 0 ? (cursor + count - 1) : 0
         cursor += count
         if (e.normalizedPhone) phoneSet.add(e.normalizedPhone)
 
@@ -7726,7 +7817,8 @@ export const useAdminStore = defineStore('admin', {
       while (winners.length < totalPick && attempts < maxAttempts) {
         attempts++
         const picked = pool[secureRandomInt(pool.length)]
-        const pKey = picked.phone || picked.entryId
+        const normPhone = normalizePhoneDigits(picked.phone)
+        const pKey = normPhone || picked.phone || picked.entryId
         if (selectedPhones.has(pKey)) continue
         selectedPhones.add(pKey)
         const idx = winners.length
@@ -7779,28 +7871,39 @@ export const useAdminStore = defineStore('admin', {
       this.persist(DB_KEYS.GIVEAWAYS)
 
       // Marcar entradas ganadoras y persistir estado de tickets
-      if (Array.isArray(winners) && winners.length > 0 && Array.isArray(this.giveawayEntries)) {
+      if (Array.isArray(this.giveawayEntries)) {
         const winnerMap = new Map()
-        winners.forEach(w => {
+        ;(winners || []).forEach(w => {
           if (w.entryId) winnerMap.set(w.entryId, w)
           if (w.luckyNumber) winnerMap.set(String(w.luckyNumber), w)
         })
         let entriesChanged = false
+        const updatedEntries = []
         this.giveawayEntries.forEach(entry => {
-          if (entry.giveawayId === giveawayId) {
-            const match = winnerMap.get(entry.id) || (Array.isArray(entry.luckyNumbers) && entry.luckyNumbers.find(ln => winnerMap.has(String(ln))))
-            if (match) {
-              const winData = typeof match === 'object' ? match : winnerMap.get(String(match))
-              entry.isWinner = true
-              entry.wonRank = winData?.rank || 1
-              entry.wonRole = winData?.roleLabel || 'Ganador'
-              entry.winningLuckyNumber = winData?.luckyNumber || entry.luckyNumbers?.[0] || ''
-              entriesChanged = true
-            }
+          if (entry.giveawayId !== giveawayId) return
+          const match = winnerMap.get(entry.id) || (Array.isArray(entry.luckyNumbers) && entry.luckyNumbers.find(ln => winnerMap.has(String(ln))))
+          if (match) {
+            const winData = typeof match === 'object' ? match : winnerMap.get(String(match))
+            entry.isWinner = true
+            entry.wonRank = winData?.rank || 1
+            entry.wonRole = winData?.roleLabel || 'Ganador'
+            entry.winningLuckyNumber = winData?.luckyNumber || entry.luckyNumbers?.[0] || ''
+            entriesChanged = true
+            updatedEntries.push(entry)
+          } else if (entry.isWinner || entry.wonRank || entry.wonRole || entry.winningLuckyNumber) {
+            entry.isWinner = false
+            delete entry.wonRank
+            delete entry.wonRole
+            delete entry.winningLuckyNumber
+            entriesChanged = true
+            updatedEntries.push(entry)
           }
         })
         if (entriesChanged) {
           this.persist(DB_KEYS.GIVEAWAY_ENTRIES)
+          updatedEntries.forEach(entry => {
+            saveGiveawayEntryToFirebase(entry).catch(() => {})
+          })
         }
       }
 
@@ -8050,11 +8153,17 @@ export const useAdminStore = defineStore('admin', {
         }
 
         const nowIso = new Date().toISOString()
+        const runCountBySource = new Map()
         scrapeRes.batches.forEach(batch => {
-          const site = (this.gamingProviderSites || []).find(s => s.key === batch.sourceKey)
+          const k = batch?.sourceKey
+          if (!k) return
+          runCountBySource.set(k, (runCountBySource.get(k) || 0) + (batch.items?.length || 0))
+        })
+        runCountBySource.forEach((totalCount, sourceKey) => {
+          const site = (this.gamingProviderSites || []).find(s => s.key === sourceKey)
           if (site) {
             site.lastScrapedAt = nowIso
-            site.lastScrapedCount = (site.lastScrapedCount || 0) + (batch.items?.length || 0)
+            site.lastScrapedCount = totalCount
             site.updatedAt = Date.now()
           }
         })
@@ -8580,8 +8689,13 @@ export const useResellerStore = defineStore('reseller', {
       const res = adminStore.resellers.find(r => r.id === this.activeResellerId)
       if (res) {
         res.balance = this.wallet
+        if (this.sessionUser && this.sessionUser.id === res.id) {
+          this.sessionUser.balance = this.wallet
+        }
         adminStore.persist(DB_KEYS.RESELLERS)
+        saveResellerToFirebase(res).catch(() => {})
       }
+      this.persist()
     },
 
     reportFailureNoReward(clientId) {
@@ -8714,7 +8828,11 @@ export const useResellerStore = defineStore('reseller', {
         const curRes = adminStore.resellers.find(r => r.id === this.activeResellerId)
         if (curRes) {
           curRes.balance = this.wallet
+          if (this.sessionUser && this.sessionUser.id === curRes.id) {
+            this.sessionUser.balance = this.wallet
+          }
           adminStore.persist(DB_KEYS.RESELLERS)
+          saveResellerToFirebase(curRes).catch(() => {})
         }
       } else if (usePartialWallet && this.wallet > 0) {
         walletDeducted = Math.min(this.wallet, orderCost)
@@ -8723,7 +8841,11 @@ export const useResellerStore = defineStore('reseller', {
         const curRes = adminStore.resellers.find(r => r.id === this.activeResellerId)
         if (curRes) {
           curRes.balance = this.wallet
+          if (this.sessionUser && this.sessionUser.id === curRes.id) {
+            this.sessionUser.balance = this.wallet
+          }
           adminStore.persist(DB_KEYS.RESELLERS)
+          saveResellerToFirebase(curRes).catch(() => {})
         }
       }
 

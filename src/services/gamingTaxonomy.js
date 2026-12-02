@@ -361,7 +361,7 @@ export function inferGamingTaxonomy(title = '', platform = '', storeHints = []) 
   if (
     t.includes('astro bot') ||
     t.includes('crash') ||
-    t.includes('mario') ||
+    /\bmario\b/.test(t) ||
     t.includes('luigi') ||
     t.includes('kirby') ||
     t.includes('donkey kong') ||

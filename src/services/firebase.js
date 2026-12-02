@@ -1,16 +1,14 @@
 // Servicio Oficial de Sincronización en Tiempo Real con Google Firebase Firestore
-import { initializeApp, getApps, getApp, deleteApp } from 'firebase/app'
+import { initializeApp, getApps, deleteApp } from 'firebase/app'
 import { 
   getFirestore, 
   collection, 
-  addDoc, 
   setDoc,
   deleteDoc,
   getDoc,
   doc, 
   deleteField,
   query, 
-  orderBy, 
   onSnapshot, 
   serverTimestamp,
   getDocs,
@@ -406,7 +404,9 @@ function parseFirestoreFields(fields) {
 export async function saveStoreSettingsViaRest(cleanSettings) {
   try {
     const projectId = OFFICIAL_FIREBASE_CONFIG.projectId
-    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/settings/store_settings`
+    const fieldKeys = Object.keys(cleanSettings || {}).filter(Boolean)
+    const maskParams = fieldKeys.map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&')
+    const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/settings/store_settings${maskParams ? `?${maskParams}` : ''}`
     const body = {
       fields: convertJsToFirestoreFields(cleanSettings)
     }
@@ -454,6 +454,7 @@ export async function saveStoreSettingsToFirebase(settings) {
     ...(Array.isArray(settings.packages) ? { packages: JSON.parse(JSON.stringify(settings.packages)) } : {}),
     ...(Array.isArray(settings.gamingProviderSites) ? { gamingProviderSites: JSON.parse(JSON.stringify(settings.gamingProviderSites)) } : {}),
     ...(settings.gamingOverrides && typeof settings.gamingOverrides === 'object' ? { gamingOverrides: JSON.parse(JSON.stringify(settings.gamingOverrides)) } : {}),
+    ...(Array.isArray(settings.physicalOverrides) ? { physicalOverrides: JSON.parse(JSON.stringify(settings.physicalOverrides)) } : {}),
     ...(settings.providerBankInfo && typeof settings.providerBankInfo === 'object' ? { providerBankInfo: JSON.parse(JSON.stringify(settings.providerBankInfo)) } : {}),
     ...(Array.isArray(settings.providerBankAccounts) ? { providerBankAccounts: JSON.parse(JSON.stringify(settings.providerBankAccounts)) } : {}),
     updatedAt: new Date().toISOString()
@@ -562,8 +563,13 @@ export async function updateResellerApplicationInFirebase(appId, data) {
   if (!dbInstance) return { success: false, reason: 'Firebase no inicializado' }
 
   try {
+    const safeData = sanitizePayload(JSON.parse(JSON.stringify(data || {})), true)
+    if (safeData.createdReseller && typeof safeData.createdReseller === 'object') {
+      delete safeData.createdReseller.password
+      delete safeData.createdReseller.passwordHash
+    }
     const docRef = doc(dbInstance, 'reseller_applications', String(appId))
-    await setDoc(docRef, { ...data, updatedAt: new Date().toISOString() }, { merge: true })
+    await setDoc(docRef, { ...safeData, updatedAt: new Date().toISOString() }, { merge: true })
     return { success: true }
   } catch (error) {
     console.warn('[Firebase] Error actualizando postulación en Firestore:', error)
@@ -1084,17 +1090,24 @@ export async function deleteReceiptFromFirestore(orderId) {
   if (!orderId) return false
   if (!dbInstance) initFirebase()
 
+  let sdkDeleted = false
   if (dbInstance) {
     try {
       await deleteDoc(doc(dbInstance, 'receipts', String(orderId)))
-    } catch (e) {}
+      sdkDeleted = true
+    } catch (e) {
+      console.warn('[Firebase] Error eliminando comprobante vía SDK:', e)
+    }
   }
 
+  let restDeleted = false
   try {
-    await deleteReceiptViaFirestoreRest(orderId)
-  } catch (e) {}
+    restDeleted = await deleteReceiptViaFirestoreRest(orderId)
+  } catch (e) {
+    console.warn('[Firebase REST] Error eliminando comprobante:', e)
+  }
 
-  return true
+  return sdkDeleted || restDeleted
 }
 
 /**

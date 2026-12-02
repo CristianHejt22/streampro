@@ -2,6 +2,7 @@ import crypto from 'crypto'
 import { MercadoPagoConfig, Payment } from 'mercadopago'
 import https from 'https'
 import { applyApiSecurityHeaders, constantTimeEqual } from './_security.js'
+import { OFFICIAL_FIREBASE_CONFIG } from '../src/services/firebase.js'
 
 function escapeHtml(str) {
   return String(str || '')
@@ -12,7 +13,11 @@ function escapeHtml(str) {
 
 function verifyMercadoPagoSignature(req, paymentId) {
   const secret = (process.env.MP_WEBHOOK_SECRET || '').trim()
-  if (!secret) return true
+  const isProd = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production'
+  if (!secret) {
+    // Si hay secreto requerido en producción o viene firma, validar siempre; si no hay MP_WEBHOOK_SECRET, exigir verificación activa contra API MP (paymentClient.get)
+    return !isProd || process.env.ALLOW_UNSIGNED_MP_IPN === 'true' || Boolean(process.env.MP_ACCESS_TOKEN || process.env.MERCADOPAGO_ACCESS_TOKEN)
+  }
 
   const xSignature = String(req?.headers?.['x-signature'] || '')
   const xRequestId = String(req?.headers?.['x-request-id'] || '')
@@ -24,10 +29,52 @@ function verifyMercadoPagoSignature(req, paymentId) {
     if (k && v) parts[k] = v
   })
 
-  if (!parts.ts || !parts.v1) return false
+  if (!parts.ts || !parts.v1 || !/^[a-f0-9]+$/i.test(parts.v1)) return false
   const manifest = `id:${paymentId};request-id:${xRequestId};ts:${parts.ts};`
   const expected = crypto.createHmac('sha256', secret).update(manifest).digest('hex')
   return constantTimeEqual(parts.v1.toLowerCase(), expected.toLowerCase())
+}
+
+async function reconcileOrderPaymentStatusInFirestore(orderId, { paymentId, amount, paymentMethod, statusDetail }) {
+  if (!orderId || orderId === 'SIN_ORDEN') return false
+  const projectId = OFFICIAL_FIREBASE_CONFIG?.projectId || 'streamepro-6f5a3'
+  const cleanId = encodeURIComponent(String(orderId))
+  const mask = [
+    'paymentStatus',
+    'mpPaymentId',
+    'mpPaidAmount',
+    'receiptStatus',
+    'voucher',
+    'updatedAt'
+  ].map(f => `updateMask.fieldPaths=${f}`).join('&')
+
+  const patchBody = JSON.stringify({
+    fields: {
+      paymentStatus: { stringValue: 'approved' },
+      mpPaymentId: { stringValue: String(paymentId) },
+      mpPaidAmount: { doubleValue: Number(amount || 0) },
+      receiptStatus: { stringValue: 'verified_mp' },
+      voucher: { stringValue: `Mercado Pago Aprobado #${paymentId} (${String(paymentMethod || 'MP').toUpperCase()}${statusDetail ? ` · ${statusDetail}` : ''})` },
+      updatedAt: { stringValue: new Date().toISOString() }
+    }
+  })
+
+  let updatedAny = false
+  for (const collectionName of ['orders', 'physical_orders']) {
+    try {
+      const checkRes = await fetch(`https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${collectionName}/${cleanId}`)
+      if (!checkRes.ok) continue
+      const patchRes = await fetch(`https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${collectionName}/${cleanId}?${mask}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: patchBody
+      })
+      if (patchRes.ok) updatedAny = true
+    } catch {
+      // ignore non-existent doc
+    }
+  }
+  return updatedAny
 }
 
 function sendTelegramMessage(token, chatId, text) {
@@ -74,6 +121,10 @@ export default async function handler(req, res) {
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end()
+  }
+
+  if (req.method !== 'POST' && req.method !== 'GET') {
+    return res.status(405).json({ received: false, error: 'Method not allowed' })
   }
 
   // Mercado Pago envía notificaciones por POST (o GET en ciertos tests de IPN)
@@ -134,8 +185,15 @@ export default async function handler(req, res) {
 
     console.log(`[MP WEBHOOK] Pago ID ${paymentId} para Orden #${orderId}: Status=${status} ($${amount} ARS)`)
 
-    // NOTIFICAR POR TELEGRAM SI EL PAGO FUE APROBADO
+    // NOTIFICAR POR TELEGRAM Y RECONCILIAR ESTADO EN FIRESTORE SI EL PAGO FUE APROBADO
     if (status === 'approved') {
+      await reconcileOrderPaymentStatusInFirestore(orderId, {
+        paymentId,
+        amount,
+        paymentMethod,
+        statusDetail
+      }).catch(() => {})
+
       const telegramMsg = [
         '<b>💰 PAGO APROBADO EN MERCADO PAGO 🇦🇷</b>',
         '',

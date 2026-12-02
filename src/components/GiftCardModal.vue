@@ -117,45 +117,35 @@ const addGiftCardToCart = () => {
     return
   }
 
-  // Generar la tarjeta registrada
-  const res = adminStore.createGiftCard({
+  const cardCode = `GIFT-STP-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Date.now().toString(36).slice(-3).toUpperCase()}`
+
+  // Añadir al carrito sin activar saldo gratuito antes del checkout
+  cartStore.addGiftCardItem({
+    code: cardCode,
     amount: calc.amount,
-    senderName: senderName.value,
+    clientPrice: calc.priceToPay,
+    discountPercent: calc.discountPercent,
     recipientName: recipientName.value,
-    recipientPhone: recipientPhone.value,
+    recipientEmail: recipientPhone.value,
     message: giftMessage.value,
-    theme: selectedTheme.value,
-    createdBy: 'user'
+    planLabel: `Código: ${cardCode} (${calc.discountPercent}% BONIFICADO)`,
+    pendingGiftCardDraft: {
+      code: cardCode,
+      amount: calc.amount,
+      price: calc.priceToPay,
+      discountPercent: calc.discountPercent,
+      discountAmount: calc.discountAmount,
+      senderName: senderName.value,
+      recipientName: recipientName.value,
+      recipientPhone: recipientPhone.value,
+      message: giftMessage.value,
+      theme: selectedTheme.value,
+      createdBy: 'user'
+    }
   })
 
-  if (!res.success) {
-    toast.add(res.error || 'Error al generar la Tarjeta de Regalo', 'error')
-    return
-  }
-
-  const card = res.card
-
-  // Añadir al carrito como producto oficial de saldo
-  cartStore.addToCart({
-    id: card.id,
-    itemType: 'giftcard',
-    platform: 'StreamePro Gift Card',
-    title: `Tarjeta de Regalo $${card.amount.toLocaleString('es-AR')} ARS`,
-    name: `Tarjeta de Regalo StreamePro ($${card.amount.toLocaleString('es-AR')} Saldo)`,
-    planKey: 'giftcard',
-    planLabel: `Código: ${card.code} (${card.discountPercent}% BONIFICADO)`,
-    clientPrice: card.price,
-    providerCost: Math.round(card.amount * 0.8),
-    resellerProfit: 0,
-    quantity: 1,
-    giftCardCode: card.code,
-    giftCardAmount: card.amount,
-    recipientName: card.recipientName,
-    senderName: card.senderName
-  })
-
-  toast.add(`¡Tarjeta de Regalo ${card.code} añadida al carrito con ${card.discountPercent}% OFF!`, 'success')
-  emit('cardPurchased', card)
+  toast.add(`¡Tarjeta de Regalo ${cardCode} añadida al carrito con ${calc.discountPercent}% OFF!`, 'success')
+  emit('cardPurchased', { code: cardCode, amount: calc.amount, price: calc.priceToPay })
   emit('update:modelValue', false)
   cartStore.openDrawer()
 }
@@ -213,9 +203,13 @@ const handleRedeem = () => {
 
 const copyText = (txt, msg) => {
   if (!txt) return
-  navigator.clipboard.writeText(txt).then(() => {
-    toast.add(msg || 'Copiado al portapapeles', 'success')
-  })
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(txt).then(() => {
+      toast.add(msg || 'Copiado al portapapeles', 'success')
+    }).catch(() => {
+      toast.add('No se pudo copiar automáticamente', 'warning')
+    })
+  }
 }
 
 const closeModal = () => {
@@ -237,7 +231,7 @@ onUnmounted(() => {
 
 <template>
   <div v-if="modelValue" class="fixed inset-0 z-[85] flex items-center justify-center p-3 sm:p-5 pt-16 sm:pt-6 pb-6 overflow-y-auto overscroll-contain bg-slate-950/85 backdrop-blur-md animate-fade-in">
-    <div class="bg-slate-900 border border-slate-800 rounded-3xl max-w-2xl w-full p-5 sm:p-7 shadow-2xl relative overflow-hidden space-y-6 max-h-[92vh] overflow-y-auto custom-scrollbar">
+    <div class="bg-slate-900 border border-slate-800 rounded-3xl max-w-2xl w-full p-5 sm:p-7 shadow-2xl relative space-y-6 max-h-[92vh] overflow-y-auto custom-scrollbar">
       
       <!-- Fondo decorativo -->
       <div class="absolute -right-16 -top-16 w-52 h-52 bg-sky-500/10 rounded-full blur-3xl pointer-events-none"></div>

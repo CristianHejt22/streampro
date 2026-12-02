@@ -28,7 +28,8 @@ export function getCartItemCategory(item) {
   if (!item) return 'streaming'
   if (item.itemType === 'gaming' || item.gameId || item.licenseType) return 'gaming'
   if (item.itemType === 'physical') return 'physical'
-  if (item.itemType === 'package') return 'packages'
+  if (item.itemType === 'giftcard') return 'giftcard'
+  if (item.itemType === 'package' || item.itemType === 'packages') return 'packages'
   return 'streaming'
 }
 
@@ -87,7 +88,7 @@ export function computePromoDiscountBreakdown(coupon, cartItems = [], options = 
     })
 
     if (coupon.minOrderAmount && result.eligibleSubtotal < Number(coupon.minOrderAmount)) {
-      return { ...result, totalDiscount: 0, byCategory: {} }
+      return { ...result, totalDiscount: 0, byCategory: {}, effectivePctByCategory: {} }
     }
 
     let finalDisc = rawDiscount
@@ -138,7 +139,7 @@ export function computePromoDiscountBreakdown(coupon, cartItems = [], options = 
 
   const maxAllowedTotal = Math.round(totalCartSubtotal * (maxCombinedPct / 100))
   const availableHeadroom = Math.max(0, maxAllowedTotal - volumeDiscount)
-  if (coupon.type !== 'fixed' && rawDiscount > availableHeadroom) {
+  if (rawDiscount > availableHeadroom) {
     rawDiscount = availableHeadroom
     result.cappedByStackLimit = true
   }
@@ -157,7 +158,8 @@ export function computeReferrerRewardBreakdown(discountUser, cartItems = [], net
   }
 
   const rMap = discountUser.rewardByCategory || {}
-  const ratio = Math.min(1, Math.max(0.05, Number(netRatio || 1)))
+  const rawVal = netRatio === undefined || netRatio === null ? 1 : Number(netRatio)
+  const ratio = Number.isNaN(rawVal) ? 1 : (rawVal <= 0 ? 0 : Math.min(1, rawVal))
   let totalReward = 0
   const byCategory = {}
 

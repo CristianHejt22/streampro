@@ -54,6 +54,7 @@ function formatProduct(p, catMap = {}) {
 
   return {
     ...p,
+    source: p.source || 'revende.com.ar',
     category: catName,
     image: imageClean,
     priceNumeric: parseArgentinePrice(p.price),

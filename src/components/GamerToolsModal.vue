@@ -208,7 +208,7 @@ const shareGamerSavingWhatsApp = () => {
     `🛡️ 100% original, garantía permanente anti-candado y entrega rápida.\n` +
     `👉 Ver catálogo oficial: https://streamepro.me/juegos`
 
-  window.open(`https://wa.me/${supportWhatsappDigits.value}?text=${encodeURIComponent(text)}`, '_blank')
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank')
 }
 
 // ==========================================
@@ -291,9 +291,13 @@ const copyGuideWhatsApp = () => {
     steps.map(s => `*Paso ${s.step}: ${s.title}*\n${s.desc}`).join('\n\n') +
     `\n\n🛡️ *Garantía permanente:* Nunca elimines el usuario creado de tu consola para mantener la licencia activa.`
 
-  navigator.clipboard.writeText(formatted).then(() => {
-    toast.add('Guía copiada al portapapeles', 'success')
-  })
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(formatted).then(() => {
+      toast.add('Guía copiada al portapapeles', 'success')
+    }).catch(() => {
+      toast.add('No se pudo copiar la guía automáticamente', 'warning')
+    })
+  }
 }
 </script>
 

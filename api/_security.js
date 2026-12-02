@@ -40,7 +40,7 @@ export function isOriginAllowed(origin) {
     if (parsed.protocol === 'https:' && parsed.hostname === 'streamepro.me') return true
     if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.streamepro.me')) return true
     if (parsed.protocol === 'https:' && /^[a-z0-9-]+\.vercel\.app$/i.test(parsed.hostname)) {
-      return parsed.hostname.includes('stream')
+      return /^(streamepro|streampro)(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(parsed.hostname)
     }
     if (
       parsed.protocol === 'http:' &&
@@ -380,16 +380,32 @@ function normalizePriceKey(str) {
 }
 
 function resolveKnownCatalogPrice(item, cloudSettings) {
-  const itemId = String(item?.id || '')
+  const itemType = String(item?.itemType || '').toLowerCase().trim()
+  if (itemType === 'physical' || itemType === 'gaming' || itemType === 'giftcard') {
+    return 0
+  }
+
+  const itemId = String(item?.id || '').trim()
   const titleNorm = normalizePriceKey(item?.title || item?.name || '')
   const descNorm = normalizePriceKey(item?.description || '')
+
+  if (
+    titleNorm.includes('tarjeta de regalo') ||
+    titleNorm.includes('gift card') ||
+    titleNorm.includes('envio')
+  ) {
+    return 0
+  }
 
   // 1. Combos / Paquetes
   const cloudPkgs = Array.isArray(cloudSettings?.packages) ? cloudSettings.packages : []
   const allPkgs = [...cloudPkgs, ...OFFICIAL_COMBOS_CATALOG]
   const matchedPkg = allPkgs.find(p => {
     if (!p) return false
-    if (p.id && itemId.includes(String(p.id))) return true
+    const pid = String(p.id || '').trim()
+    if (pid && itemId && (itemId === pid || itemId.startsWith(`${pid}-`) || itemId.startsWith(`${pid}_`))) {
+      return true
+    }
     const pTitle = normalizePriceKey(p.title)
     return pTitle && titleNorm && (titleNorm === pTitle || titleNorm.includes(pTitle))
   })
@@ -411,8 +427,11 @@ function resolveKnownCatalogPrice(item, cloudSettings) {
       descNorm.startsWith(platNorm) ||
       normalizePriceKey(item?.platform || '') === platNorm
     ) {
-      // Avoid matching "Netflix" when item is "Netflix Perfil Extra"
+      // Evitar colisiones entre variantes de la misma marca
       if (platKey === 'Netflix' && (titleNorm.includes('perfil extra') || descNorm.includes('perfil extra'))) {
+        continue
+      }
+      if (platKey === 'Disney+' && (titleNorm.includes('copia') || descNorm.includes('copia') || titleNorm.includes('standar') || descNorm.includes('anuncio'))) {
         continue
       }
       const plansObj = pricingCatalog[platKey]?.plans || STREAMING_PLANS_FALLBACK[platKey] || {}
@@ -440,11 +459,19 @@ function resolveKnownCatalogPrice(item, cloudSettings) {
   return 0
 }
 
+function normalizeMpPictureUrl(rawUrl) {
+  const s = String(rawUrl || '').trim()
+  if (!s) return ''
+  if (/^https:\/\//i.test(s)) return s.slice(0, 400)
+  if (s.startsWith('/')) return `https://streamepro.me${s}`.slice(0, 400)
+  return ''
+}
+
 /**
  * Validates checkout line items against tampering (negative/zero/$1 prices or underpriced known plans).
  * Legitimate Admin tests (`TEST-...`) require an active Admin session cookie/header.
  */
-export async function validateCheckoutItemsSecurity(items, req, orderId = '') {
+export async function validateCheckoutItemsSecurity(items, req, orderId = '', options = {}) {
   if (!Array.isArray(items) || items.length === 0 || items.length > 40) {
     return { valid: false, error: 'Lista de ítems inválida para el pago.' }
   }
@@ -457,6 +484,9 @@ export async function validateCheckoutItemsSecurity(items, req, orderId = '') {
 
   const cloudSettings = await getAuthoritativeCatalog()
   const sanitizedItems = []
+  const walletApplied = Math.max(0, Number(options?.walletAmountApplied || 0))
+  let totalPaid = 0
+  let totalFloorRequired = 0
 
   for (const item of items) {
     const qty = parseInt(item?.quantity ?? 1, 10)
@@ -474,14 +504,14 @@ export async function validateCheckoutItemsSecurity(items, req, orderId = '') {
     }
 
     const catalogFloor = resolveKnownCatalogPrice(item, cloudSettings)
-    // Allow up to 55% promotional discount (Ofertas / Cupones), reject harsher tampering
-    if (catalogFloor > 0 && rawPrice < Math.floor(catalogFloor * 0.45) && !isAdminSession) {
-      return {
-        valid: false,
-        error: `Precio adulterado rechazado para "${title}". El valor oficial base es $${catalogFloor.toLocaleString('es-AR')} ARS.`
-      }
+    totalPaid += rawPrice * qty
+    if (catalogFloor > 0) {
+      totalFloorRequired += Math.floor(catalogFloor * 0.45) * qty
+    } else {
+      totalFloorRequired += rawPrice * qty
     }
 
+    const safePictureUrl = normalizeMpPictureUrl(item?.image)
     sanitizedItems.push({
       id: String(item?.id || 'ITEM').slice(0, 80),
       title,
@@ -489,8 +519,16 @@ export async function validateCheckoutItemsSecurity(items, req, orderId = '') {
       quantity: qty,
       unit_price: Math.round(rawPrice),
       currency_id: 'ARS',
-      ...(item?.image ? { picture_url: String(item.image).slice(0, 400) } : {})
+      ...(safePictureUrl ? { picture_url: safePictureUrl } : {})
     })
+  }
+
+  // Allow up to 55% promotional discount + wallet balance deduction without breaking partial-wallet MP checkouts
+  if (totalFloorRequired > 0 && (totalPaid + walletApplied) < totalFloorRequired && !isAdminSession) {
+    return {
+      valid: false,
+      error: 'Precio adulterado rechazado en la validación de catálogo oficial.'
+    }
   }
 
   return { valid: true, sanitizedItems }

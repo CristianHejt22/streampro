@@ -28,7 +28,7 @@ function padRight(str, len) {
 
 function padLeft(str, len) {
   const s = String(str || '')
-  if (s.length >= len) return s.slice(0, len)
+  if (s.length >= len) return s
   return ' '.repeat(len - s.length) + s
 }
 
@@ -124,15 +124,31 @@ function normalizeEffectivePricingCatalog(cloudCatalog = {}) {
     catalog['Netflix Perfil Extra'].plans = { perfil_extra: pExtra }
   }
 
+  // Sincronizar migraciones de Disney+ (Copia) -> Disney+ Standar ($3.900 / cost $3.000)
+  if (catalog['Disney+ (Copia)']) {
+    catalog['Disney+ (Copia)'].name = 'Disney+ Standar'
+    const dcPlans = catalog['Disney+ (Copia)'].plans || {}
+    if (dcPlans['1_perfil'] && (!dcPlans['1_perfil'].clientPrice || dcPlans['1_perfil'].providerCost === 1500)) {
+      dcPlans['1_perfil'].providerCost = 3000
+      dcPlans['1_perfil'].resellerProfit = 900
+      dcPlans['1_perfil'].clientPrice = 3900
+    }
+    if (dcPlans['2_dispositivos'] && (!dcPlans['2_dispositivos'].clientPrice || dcPlans['2_dispositivos'].clientPrice === 12300)) {
+      dcPlans['2_dispositivos'].providerCost = 3400
+      dcPlans['2_dispositivos'].resellerProfit = 1400
+      dcPlans['2_dispositivos'].clientPrice = 6000
+    }
+  }
+
   return catalog
 }
 
 function buildStreamingTableLines(streamingList) {
   const colName = 20
   const colPant = 4
-  const colProv = 7
-  const colDist = 7
-  const colPub = 7
+  const colProv = 10
+  const colDist = 10
+  const colPub = 10
 
   const header = `${padRight('Servicio', colName)} | ${padRight('Pant', colPant)} | ${padLeft('Prov.', colProv)} | ${padLeft('Dist.', colDist)} | ${padLeft('Precio', colPub)}`
   const sep = `${'-'.repeat(colName)}-+-${'-'.repeat(colPant)}-+-${'-'.repeat(colProv)}-+-${'-'.repeat(colDist)}-+-${'-'.repeat(colPub)}`
@@ -164,9 +180,9 @@ function buildCombosTableLines(combosList) {
   const colId = 4
   const colCombo = 28
   const colPant = 3
-  const colProv = 7
-  const colDist = 7
-  const colPub = 7
+  const colProv = 10
+  const colDist = 10
+  const colPub = 10
 
   const header = `${padRight('ID', colId)} | ${padRight('Combo', colCombo)} | ${padRight('P', colPant)} | ${padLeft('Prov.', colProv)} | ${padLeft('Dist.', colDist)} | ${padLeft('Precio', colPub)}`
   const sep = `${'-'.repeat(colId)}-+-${'-'.repeat(colCombo)}-+-${'-'.repeat(colPant)}-+-${'-'.repeat(colProv)}-+-${'-'.repeat(colDist)}-+-${'-'.repeat(colPub)}`
@@ -202,21 +218,21 @@ function renderPlainTable(tableSpec) {
 }
 
 function paginateForTelegram(tableSpec, maxPayloadChars = 3900) {
-  // Reservar espacio para envoltorio de bloque monospace (```\n...\n``` = 8 chars)
-  const effectiveMax = Math.min(maxPayloadChars, TELEGRAM_MAX_MESSAGE_LEN - 16)
+  // Reservar espacio para envoltorio <pre>...</pre> y entidades HTML (&amp; &lt; &gt;)
+  const effectiveMax = Math.min(maxPayloadChars, TELEGRAM_MAX_MESSAGE_LEN - 24)
   const pages = []
-  const staticTop = (pageIdx, totalPagesPlaceholder) =>
-    `${tableSpec.title}${totalPagesPlaceholder ? ` (${pageIdx})` : ''}\n${tableSpec.headerLines.join('\n')}`
+  const staticTopHtmlLen = (pageIdx, totalPagesPlaceholder) =>
+    escapeHtml(`${tableSpec.title}${totalPagesPlaceholder ? ` [${pageIdx}/99]` : ''}\n${tableSpec.headerLines.join('\n')}`).length
 
   let currentChunk = []
-  let currentLen = staticTop(1, true).length
+  let currentLen = staticTopHtmlLen(1, true)
 
   tableSpec.rows.forEach(row => {
-    const addition = 1 + row.length
+    const addition = 1 + escapeHtml(row).length
     if (currentChunk.length > 0 && currentLen + addition > effectiveMax) {
       pages.push(currentChunk)
       currentChunk = [row]
-      currentLen = staticTop(pages.length + 1, true).length + 1 + row.length
+      currentLen = staticTopHtmlLen(pages.length + 1, true) + 1 + escapeHtml(row).length
     } else {
       currentChunk.push(row)
       currentLen += addition
@@ -243,14 +259,18 @@ function wrapTelegramHtml(rawTable) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true')
   res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version')
+  res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With, Accept, Content-Type')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120')
 
   if (req.method === 'OPTIONS') {
-    return res.status(200).end()
+    return res.status(204).end()
+  }
+
+  if (req.method !== 'GET') {
+    return res.status(405).json({ ok: false, error: 'Method not allowed' })
   }
 
   try {
@@ -316,6 +336,7 @@ export default async function handler(req, res) {
     const reqCategory = String(req.query.category || '').toLowerCase().trim()
 
     const combosList = rawCombos
+      .filter(rawPkg => rawPkg && rawPkg.active !== false)
       .map(rawPkg => {
         const combo = rawPkg?.isManualPrice
           ? rawPkg

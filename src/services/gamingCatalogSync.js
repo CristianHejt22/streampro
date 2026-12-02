@@ -202,16 +202,23 @@ export function mergeLiveScrapedBatchesIntoCatalog(currentCatalog = [], sourceBa
             stats.updatedGames++
           }
         } else {
-          // Otra variante/edición del mismo juego dentro del mismo proveedor en esta corrida
-          const mergedPri = Math.max(prevPri, nextPayload.costPrimary)
-          const mergedSec = Math.max(Number(prev.costSecondary || prev.secondaryPrice || 0), nextPayload.costSecondary)
+          // Otra variante/edición o categoría promocional del mismo juego dentro del mismo proveedor en esta corrida
+          const mergedPri = (prevPri > 0 && nextPayload.costPrimary > 0)
+            ? Math.min(prevPri, nextPayload.costPrimary)
+            : (nextPayload.costPrimary || prevPri)
+          const prevSec = Number(prev.costSecondary || prev.secondaryPrice || 0)
+          const mergedSec = (prevSec > 0 && nextPayload.costSecondary > 0)
+            ? Math.min(prevSec, nextPayload.costSecondary)
+            : (nextPayload.costSecondary || prevSec)
+          const keepOffer = Boolean(prev.isBlackFriday || nextPayload.isBlackFriday)
           target.providers[sourceKey] = {
             ...prev,
             providerName: sourceLabel,
             providerUrl: nextPayload.providerUrl || prev.providerUrl || '',
             costPrimary: mergedPri,
             primaryPrice: mergedPri,
-            ...(mergedSec > 0 ? { costSecondary: mergedSec, secondaryPrice: mergedSec } : {})
+            ...(mergedSec > 0 ? { costSecondary: mergedSec, secondaryPrice: mergedSec } : {}),
+            ...(keepOffer ? { isBlackFriday: true, offerPct: nextPayload.offerPct || prev.offerPct || 25 } : {})
           }
         }
 
@@ -228,7 +235,7 @@ export function mergeLiveScrapedBatchesIntoCatalog(currentCatalog = [], sourceBa
           target.subcategory = normTax.subcategory
         }
         if (item.isBlackFriday) target.isBlackFriday = true
-      } else if (item.costPrimary > 100) {
+      } else if (item.costPrimary > 100 || item.costSecondary > 100) {
         const { category, subcategory } = inferGamingTaxonomy(item.title, item.platform, item.storeHints)
         let newId = `GAME-LIVE-${item.norm.slice(0, 12).toUpperCase()}`
         let sfx = 2
@@ -274,6 +281,31 @@ function normalizeScrapeUrl(raw = '') {
   return `https://${s.replace(/^\/+/, '')}`
 }
 
+const BUILTIN_PROVIDER_HOSTS = {
+  pixeleros: 'pixeleros.com.ar',
+  fusiongames: 'fusiongames.com.ar',
+  palegames: 'palegames.com.ar',
+  argentinaplay: 'argentinaplay.com',
+  tutiendagamer: 'tutiendagamer.com',
+  digitalgamesshop: 'digitalgamesshop.ar',
+  juegosdigitalesargentina: 'juegosdigitalesargentina.com'
+}
+
+function getCustomOverrideUrlIfChanged(sitesList, key) {
+  const found = sitesList.find(s => s && s.key === key)
+  if (!found || !found.url) return ''
+  const cleanUrl = normalizeScrapeUrl(found.url)
+  if (!cleanUrl) return ''
+  try {
+    const parsedHost = new URL(cleanUrl).hostname.toLowerCase().replace(/^www\./, '')
+    const defaultHost = BUILTIN_PROVIDER_HOSTS[key] || ''
+    if (defaultHost && parsedHost !== defaultHost && !parsedHost.endsWith(`.${defaultHost}`)) {
+      return cleanUrl
+    }
+  } catch {}
+  return ''
+}
+
 function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
   const isEnabled = (key) => {
     const found = sitesList.find(s => s && s.key === key)
@@ -281,10 +313,29 @@ function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
     return found ? found.enabled !== false : true
   }
 
+  const pushBuiltinOrCustom = (key, label, buildBuiltinJobs) => {
+    if (!isEnabled(key)) return
+    const found = sitesList.find(s => s && s.key === key)
+    const customOverrideUrl = getCustomOverrideUrlIfChanged(sitesList, key)
+    if (customOverrideUrl) {
+      jobs.push({
+        sourceKey: key,
+        sourceLabel: found?.name || label,
+        query: `source=${encodeURIComponent(key)}&customUrl=${encodeURIComponent(customOverrideUrl)}&sourceLabel=${encodeURIComponent(found?.name || label)}`
+      })
+      return
+    }
+    buildBuiltinJobs()
+  }
+
   const jobs = []
-  if (isEnabled('pixeleros')) jobs.push({ sourceKey: 'pixeleros', sourceLabel: 'Pixeleros', query: 'source=pixeleros' })
-  if (isEnabled('fusiongames')) jobs.push({ sourceKey: 'fusiongames', sourceLabel: 'Fusion Games', query: 'source=fusiongames' })
-  if (isEnabled('palegames')) {
+  pushBuiltinOrCustom('pixeleros', 'Pixeleros', () => {
+    jobs.push({ sourceKey: 'pixeleros', sourceLabel: 'Pixeleros', query: 'source=pixeleros' })
+  })
+  pushBuiltinOrCustom('fusiongames', 'Fusion Games', () => {
+    jobs.push({ sourceKey: 'fusiongames', sourceLabel: 'Fusion Games', query: 'source=fusiongames' })
+  })
+  pushBuiltinOrCustom('palegames', 'Pale Games', () => {
     PALEGAMES_SCRAPE_CATEGORIES.forEach(cat => {
       jobs.push({
         sourceKey: 'palegames',
@@ -293,8 +344,8 @@ function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
         query: `source=palegames&cat=${encodeURIComponent(cat.slug)}`
       })
     })
-  }
-  if (isEnabled('argentinaplay')) {
+  })
+  pushBuiltinOrCustom('argentinaplay', 'Argentina Play', () => {
     ARGPLAY_SCRAPE_CATEGORIES.forEach(cat => {
       jobs.push({
         sourceKey: 'argentinaplay',
@@ -303,8 +354,8 @@ function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
         query: `source=argentinaplay&cat=${encodeURIComponent(cat.slug)}`
       })
     })
-  }
-  if (isEnabled('tutiendagamer')) {
+  })
+  pushBuiltinOrCustom('tutiendagamer', 'Tu Tienda Gamer', () => {
     TTG_SCRAPE_CATEGORIES.forEach(cat => {
       jobs.push({
         sourceKey: 'tutiendagamer',
@@ -313,11 +364,11 @@ function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
         query: `source=tutiendagamer&cat=${encodeURIComponent(cat)}`
       })
     })
-  }
-  if (isEnabled('digitalgamesshop')) {
+  })
+  pushBuiltinOrCustom('digitalgamesshop', 'Digital Games Shop', () => {
     jobs.push({ sourceKey: 'digitalgamesshop', sourceLabel: 'Digital Games Shop', query: 'source=digitalgamesshop' })
-  }
-  if (isEnabled('juegosdigitalesargentina')) {
+  })
+  pushBuiltinOrCustom('juegosdigitalesargentina', 'Juegos Digitales Argentina', () => {
     JDA_SCRAPE_CATEGORIES.forEach(cat => {
       jobs.push({
         sourceKey: 'juegosdigitalesargentina',
@@ -328,7 +379,7 @@ function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
         query: `source=juegosdigitalesargentina&cat=${encodeURIComponent(cat)}&pageStart=0&pageLimit=12`
       })
     })
-  }
+  })
 
   const builtinKeys = new Set([
     'pixeleros',

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed } from 'vue'
 import { 
   isNotificationSupported, 
   getNotificationPermission, 
@@ -39,36 +39,48 @@ const checkIsIos = () => {
   return /iphone|ipad|ipod/.test(ua)
 }
 
+const _onBeforeInstallPrompt = (e) => {
+  e.preventDefault()
+  deferredPrompt.value = e
+  isInstalled.value = false
+}
+
+const _onAppInstalled = () => {
+  isInstalled.value = true
+  deferredPrompt.value = null
+  toast.add('¡StreamePro instalado con éxito en tu dispositivo!', 'success')
+  sendLocalNotification('⚡ ¡StreamePro Instalado!', {
+    body: 'Ya tienes acceso rápido a tu catálogo de streaming y tecnología en tu pantalla de inicio.',
+    icon: '/pwa-192x192.png'
+  })
+}
+
 onMounted(() => {
   isInstalled.value = checkStandalone()
   isIos.value = checkIsIos()
   notifPermission.value = getNotificationPermission()
   inAppNotifActive.value = isInAppNotificationEnabled()
 
-  // En móviles o si el usuario minimizó el banner, iniciar colapsado para no entorpecer la visual
+  // En móviles, rutas de administración/panel o si el usuario minimizó el banner, iniciar colapsado
   const isMobileScreen = typeof window !== 'undefined' && window.innerWidth < 640
+  const isPanelRoute = typeof window !== 'undefined' && /^\/(admin|crm|portal|socios|revendedores)/.test(window.location.pathname)
   const savedDismiss = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('streampro_pwa_dismissed') : null
-  if (savedDismiss === 'true' || isMobileScreen) {
+  if (savedDismiss === 'true' || isMobileScreen || isPanelRoute) {
     isCollapsed.value = true
   }
 
   // Escuchar evento de instalación nativo (Android Chrome, Windows Edge, Mac Chrome)
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault()
-    deferredPrompt.value = e
-    isInstalled.value = false
-  })
+  window.addEventListener('beforeinstallprompt', _onBeforeInstallPrompt)
 
   // Escuchar cuando el usuario instala la app exitosamente
-  window.addEventListener('appinstalled', () => {
-    isInstalled.value = true
-    deferredPrompt.value = null
-    toast.add('¡StreamePro instalado con éxito en tu dispositivo!', 'success')
-    sendLocalNotification('⚡ ¡StreamePro Instalado!', {
-      body: 'Ya tienes acceso rápido a tu catálogo de streaming y tecnología en tu pantalla de inicio.',
-      icon: '/pwa-192x192.png'
-    })
-  })
+  window.addEventListener('appinstalled', _onAppInstalled)
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeinstallprompt', _onBeforeInstallPrompt)
+    window.removeEventListener('appinstalled', _onAppInstalled)
+  }
 })
 
 const canInstall = computed(() => {
@@ -140,7 +152,7 @@ const dismissBanner = () => {
     <!-- BANNER FLOTANTE DE INSTALACIÓN PWA Y NOTIFICACIONES -->
     <div 
       v-if="!isInstalled && !isCollapsed" 
-      class="fixed bottom-18 left-3 right-3 sm:left-auto sm:right-6 sm:bottom-6 sm:w-96 z-50 animate-in slide-in-from-bottom-4 duration-300"
+      class="fixed bottom-36 left-3 right-3 sm:left-6 sm:right-auto sm:bottom-20 sm:w-80 z-40 animate-in slide-in-from-bottom-4 duration-300"
     >
       <div class="bg-gradient-to-b from-slate-900 via-slate-900/95 to-slate-950 border border-amber-500/40 rounded-2xl p-4 shadow-2xl shadow-black/80 backdrop-blur-xl relative space-y-3">
         <!-- Botón minimizar / cerrar -->
@@ -250,7 +262,7 @@ const dismissBanner = () => {
     <!-- BOTÓN MINIMIZADO FLOTANTE (Si fue cerrado o para acceso rápido) -->
     <div 
       v-else-if="!isInstalled" 
-      class="fixed bottom-20 right-4 sm:bottom-6 sm:right-6 z-30 animate-fade-in"
+      class="fixed bottom-36 left-3 sm:bottom-20 sm:left-6 z-30 animate-fade-in"
     >
       <button 
         @click="isCollapsed = false" 

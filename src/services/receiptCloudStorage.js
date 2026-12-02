@@ -165,10 +165,14 @@ export async function getReceipt(orderId, fallbackIds = []) {
         candidateKeys.forEach(alias => memoryReceiptCache.set(alias, cloudReceipt))
         if (db) {
           try {
-            const tx = db.transaction(STORE_NAME, 'readwrite')
-            const store = tx.objectStore(STORE_NAME)
-            candidateKeys.forEach(alias => {
-              store.put({ ...cloudReceipt, orderId: alias })
+            await new Promise((resolve) => {
+              const tx = db.transaction(STORE_NAME, 'readwrite')
+              const store = tx.objectStore(STORE_NAME)
+              candidateKeys.forEach(alias => {
+                store.put({ ...cloudReceipt, orderId: alias })
+              })
+              tx.oncomplete = () => resolve(true)
+              tx.onerror = () => resolve(false)
             })
           } catch {}
         }

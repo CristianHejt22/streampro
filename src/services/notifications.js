@@ -142,9 +142,9 @@ export function sendLocalNotification(title, options = {}) {
   try {
     if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
       navigator.serviceWorker.ready.then(reg => {
-        reg.showNotification(title, defaultOptions)
+        return reg.showNotification(title, defaultOptions)
       }).catch(() => {
-        new Notification(title, defaultOptions)
+        try { new Notification(title, defaultOptions) } catch {}
       })
     } else {
       new Notification(title, defaultOptions)

@@ -423,16 +423,24 @@ function writeLockMap(map) {
 export function checkAuthLockout(bucketKey = 'admin') {
   const map = readLockMap()
   const entry = map[bucketKey]
-  if (!entry) return { locked: false, remainingSec: 0, attempts: 0 }
+  if (!entry) {
+    return { locked: false, blocked: false, remainingSec: 0, retryAfterSec: 0, attempts: 0, attemptsRemaining: 5 }
+  }
   const now = Date.now()
+  const attempts = Number(entry.attempts || 0)
+  const attemptsRemaining = Math.max(0, (attempts >= 5 ? 8 : 5) - attempts)
   if (entry.lockUntil && now < entry.lockUntil) {
+    const remSec = Math.ceil((entry.lockUntil - now) / 1000)
     return {
       locked: true,
-      remainingSec: Math.ceil((entry.lockUntil - now) / 1000),
-      attempts: Number(entry.attempts || 0)
+      blocked: true,
+      remainingSec: remSec,
+      retryAfterSec: remSec,
+      attempts,
+      attemptsRemaining: 0
     }
   }
-  return { locked: false, remainingSec: 0, attempts: Number(entry.attempts || 0) }
+  return { locked: false, blocked: false, remainingSec: 0, retryAfterSec: 0, attempts, attemptsRemaining }
 }
 
 export function recordAuthFailure(bucketKey = 'admin') {
@@ -445,10 +453,16 @@ export function recordAuthFailure(bucketKey = 'admin') {
   const lockUntil = lockMs > 0 ? Date.now() + lockMs : 0
   map[bucketKey] = { attempts: nextAttempts, lockUntil, updatedAt: Date.now() }
   writeLockMap(map)
+  const remSec = Math.ceil(lockMs / 1000)
+  const locked = lockMs > 0
+  const attemptsRemaining = locked ? 0 : Math.max(0, (nextAttempts >= 5 ? 8 : 5) - nextAttempts)
   return {
     attempts: nextAttempts,
-    locked: lockMs > 0,
-    remainingSec: Math.ceil(lockMs / 1000)
+    attemptsRemaining,
+    locked,
+    blocked: locked,
+    remainingSec: remSec,
+    retryAfterSec: remSec
   }
 }
 

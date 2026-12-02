@@ -414,7 +414,7 @@ const unlockVault = (silent = false) => {
       if (!silent) toast.add('Por seguridad, ingresa tu PIN de 4 dígitos', 'warning')
       return
     }
-    if (!registeredPins.has(pin) && pin !== '1234') {
+    if (!registeredPins.has(pin)) {
       error.value = 'El PIN ingresado no coincide con tu registro. Verifica tus 4 dígitos.'
       if (!silent) toast.add('PIN incorrecto para esta cuenta', 'error')
       return
@@ -433,7 +433,7 @@ const unlockVault = (silent = false) => {
   const streamCount = matchedOrders.filter(o => !isGamingOrder(o)).length + matchedClients.length
   const physCount = matchedPhysical.length
 
-  if (route.query.tab && ['gaming', 'streaming', 'physical', 'support', 'promos'].includes(String(route.query.tab))) {
+  if (route.query.tab && ['gaming', 'streaming', 'physical', 'support', 'promos', 'wallet'].includes(String(route.query.tab))) {
     portalTab.value = String(route.query.tab)
   } else if (gamingCount === 0 && streamCount === 0 && physCount === 0 && matchedDiscountUsers.length > 0) {
     portalTab.value = 'promos'
@@ -719,7 +719,7 @@ const customerStreamingActiveAccounts = computed(() => {
       devices: o.devices || 1,
       account: o.accountDetails?.email || o.account || o.activationEmail || o.email || 'Cuenta Oficial Activada',
       pass: o.accountDetails?.pass || o.pass || '',
-      profiles: o.accountDetails?.profiles || (o.profileSelections?.length ? o.profileSelections : [{ name: 'Perfil Asignado', pin: o.pin || 'Ver en ficha' }]),
+      profiles: o.accountDetails?.profiles || (o.profileSelections?.length ? o.profileSelections : (o.pin ? [{ name: 'Perfil Asignado', pin: o.pin }] : [])),
       expiry: o.expiryDate || o.accountDetails?.expiry || 'Vigente (30 días)',
       resellerId: o.resellerId || 'DIRECT',
       orderDate: o.createdAt || '',
@@ -1264,7 +1264,7 @@ const getGameInstallSteps = (order) => {
 
               <div class="p-5 space-y-4">
                 <!-- CREDENCIALES DEL JUEGO SI YA FUE DESPACHADO -->
-                <div v-if="(order.status === 'Dispatched' || order.status === 'Entregado') && order.accountDetails && (order.accountDetails.email || order.accountDetails.pin)" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div v-if="(order.status === 'Dispatched' || order.status === 'Entregado') && order.accountDetails && (order.accountDetails.email || order.accountDetails.pass || order.accountDetails.pin || order.accountDetails.notes)" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div v-if="order.accountDetails.email" class="bg-[#020617] p-3.5 rounded-xl border border-emerald-500/30 space-y-1">
                     <span class="text-[10px] font-bold uppercase text-emerald-300 block">Correo / Cuenta / Clave Oficial</span>
                     <div class="flex items-center justify-between gap-2 font-mono">
@@ -1543,8 +1543,8 @@ const getGameInstallSteps = (order) => {
             <span class="text-4xl block">📦</span>
             <p class="text-slate-300 text-sm font-bold">No tienes pedidos de productos físicos registrados con estos datos.</p>
             <p class="text-slate-400 text-xs">Si realizaste un pedido recientemente, verifica que tu WhatsApp coincida exactamente o consulta con un asesor.</p>
-            <button @click="router.push('/productos')" class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow cursor-pointer">
-              Explorar Catálogo de Productos Físicos →
+            <button @click="router.push(adminStore.isPhysicalStoreVisible ? '/productos' : '/')" class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow cursor-pointer">
+              {{ adminStore.isPhysicalStoreVisible ? 'Explorar Catálogo de Productos Físicos →' : 'Ir al Catálogo Principal →' }}
             </button>
           </div>
 
@@ -1972,8 +1972,8 @@ const getGameInstallSteps = (order) => {
                     <span class="block text-[10px] text-slate-500 font-mono">{{ new Date(log.createdAt).toLocaleString() }}</span>
                   </div>
                   <div class="text-right shrink-0">
-                    <strong :class="log.type === 'redemption' ? 'text-sky-300 font-mono' : 'text-emerald-300 font-mono'">
-                      {{ log.type === 'redemption' ? '-' : '+' }}${{ Number(log.amount || 0).toLocaleString() }} ARS
+                    <strong :class="(log.type === 'redemption' || log.type === 'redeem' || Number(log.amount) < 0) ? 'text-sky-300 font-mono' : 'text-emerald-300 font-mono'">
+                      {{ (log.type === 'redemption' || log.type === 'redeem' || Number(log.amount) < 0) ? '-' : '+' }}${{ Math.abs(Number(log.amount || 0)).toLocaleString() }} ARS
                     </strong>
                     <span class="block text-[10px] text-slate-400">{{ log.status }}</span>
                   </div>

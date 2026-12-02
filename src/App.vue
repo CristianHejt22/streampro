@@ -69,65 +69,99 @@ const scrollToTop = () => {
   }
 }
 
-onMounted(() => {
+let _syncDebounceTimer = null
+let _appBc = null
+const _handleOnline = () => {
+  toastStore.add('🟢 Conexión a internet restablecida.', 'success')
+}
+const _handleOffline = () => {
+  toastStore.add('⚠️ Modo sin conexión: Navegando en catálogo offline con respaldo local.', 'warning')
+}
+const _handleStorageSync = (e) => {
+  if (!e.key) return
+  const cleanKey = e.key.replace(/^streampro_(?:vault_v3|prod_v2)_/, '')
+  if (_syncDebounceTimer) clearTimeout(_syncDebounceTimer)
+  _syncDebounceTimer = setTimeout(() => {
+    adminStore.reloadKeyFromStorage(cleanKey)
+  }, 60)
+}
+
+onMounted(async () => {
   checkSavedUser()
   adminStore.ensurePhysicalProductsLoaded()
 
   // Sincronización en la nube con Firebase Firestore para todos los clientes en tiempo real
   adminStore.initStoreSettingsSync().catch(() => {})
 
+  // Verificación asíncrona de sesión admin recordada
+  try {
+    const saved = await getRememberedSession('admin')
+    if (saved && (saved.username || saved.id === 'admin')) {
+      _rememberedAdminSession.value = true
+    }
+  } catch {}
+
   // Monitor de estado de conectividad en tiempo real y scroll
   if (typeof window !== 'undefined') {
-    window.addEventListener('online', () => {
-      toastStore.add('🟢 Conexión a internet restablecida.', 'success')
-    })
-    window.addEventListener('offline', () => {
-      toastStore.add('⚠️ Modo sin conexión: Navegando en catálogo offline con respaldo local.', 'warning')
-    })
+    window.addEventListener('online', _handleOnline)
+    window.addEventListener('offline', _handleOffline)
     window.addEventListener('scroll', handleScroll, { passive: true })
   }
 
-  // Sincronización en tiempo real protegida y con debounce entre pestañas
+  // Sincronización en tiempo real protegida y con debounce entre pestañas (Vault v3 + legado)
   if (typeof window !== 'undefined') {
-    let syncDebounceTimer = null
     const handleSync = (key) => {
-      if (syncDebounceTimer) clearTimeout(syncDebounceTimer)
-      syncDebounceTimer = setTimeout(() => {
+      if (_syncDebounceTimer) clearTimeout(_syncDebounceTimer)
+      _syncDebounceTimer = setTimeout(() => {
         adminStore.reloadKeyFromStorage(key)
       }, 60)
     }
 
     if ('BroadcastChannel' in window) {
-      const bc = new BroadcastChannel('streamepro_catalog_sync')
-      bc.onmessage = (event) => {
+      _appBc = new BroadcastChannel('streamepro_vault_v3_sync')
+      _appBc.onmessage = (event) => {
         if (event.data && event.data.type === 'DB_CHANGED') {
           handleSync(event.data.key)
         }
       }
-    } else {
-      window.addEventListener('storage', (e) => {
-        if (!e.key) return
-        const cleanKey = e.key.replace('streampro_prod_v2_', '')
-        handleSync(cleanKey)
-      })
     }
+    window.addEventListener('storage', _handleStorageSync)
   }
 })
 
 onUnmounted(() => {
   if (typeof window !== 'undefined') {
     window.removeEventListener('scroll', handleScroll)
+    window.removeEventListener('online', _handleOnline)
+    window.removeEventListener('offline', _handleOffline)
+    window.removeEventListener('storage', _handleStorageSync)
   }
+  if (_appBc) {
+    try { _appBc.close() } catch {}
+    _appBc = null
+  }
+  if (_syncDebounceTimer) clearTimeout(_syncDebounceTimer)
 })
 
 const handleProfileSaved = (prof) => {
   savedUserName.value = prof.name ? prof.name.split(' ')[0] : ''
 }
 
+const handleOpenGiftCardsFromApp = (payload = {}) => {
+  showProfileModal.value = false
+  const tabMode = payload?.tab === 'redeem' ? 'redeem' : 'create'
+  const slug = route.params.shopSlug
+  const basePath = slug ? `/${slug}` : '/'
+  router.push({
+    path: basePath,
+    query: tabMode === 'redeem' ? { canjear: '1' } : { giftcard: '1' }
+  }).catch(() => {})
+}
+
 const isRecruitmentArea = computed(() => {
   const p = route.path.toLowerCase()
   return [
-    '/revendedores', '/unete', '/distribuidores', '/quiero-ser-revendedor', '/trabaja-con-nosotros'
+    '/revendedores', '/unete', '/distribuidores', '/socios', '/afiliados', '/quiero-ser-revendedor', '/trabaja-con-nosotros'
   ].some(allowed => p === allowed || p.startsWith(allowed + '/'))
 })
 
@@ -136,7 +170,7 @@ const isClientArea = computed(() => {
   if (isResellerArea.value || isAdminArea.value) return false
   return true
 })
-const isResellerArea = computed(() => route.name === 'crm' || ['/crm', '/cm', '/reseller', '/revendedor', '/panel', '/c'].includes(route.path))
+const isResellerArea = computed(() => route.name === 'crm' || ['/crm', '/cm', '/reseller', '/revendedor', '/distribuidor', '/panel', '/c'].includes(route.path))
 const isAdminArea = computed(() => route.name === 'myprove' || ['/myprove', '/myprov', '/proveedor', '/admin-proveedor', '/prove', '/admin'].includes(route.path))
 
 const supportWhatsAppUrl = computed(() => {
@@ -149,12 +183,11 @@ const supportWhatsAppUrl = computed(() => {
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent('¡Hola! Me comunico desde StreamePro para consultar por productos y soporte.')}`
 })
 
+const _rememberedAdminSession = ref(false)
 const isAdminUser = computed(() => {
-  try {
-    const saved = getRememberedSession('admin')
-    if (saved && (saved.username || saved.id === 'admin')) return true
-    if (route.query.preview === 'admin') return true
-  } catch (e) {}
+  if (_rememberedAdminSession.value) return true
+  if (adminStore.serverAuthStatus?.authenticated) return true
+  if (route.query.preview === 'admin') return true
   return false
 })
 
@@ -315,7 +348,8 @@ const handlePromoRibbonClick = async () => {
 
   // Default: 'popup' — abre modal promocional en HomeView (navega primero si está en portal/admin/etc.)
   const p = String(route.path || '/').toLowerCase()
-  const isStorefrontRoute = ['/', '/combos', '/paquetes', '/ofertas', '/juegos', '/gaming', '/videojuegos', '/ps5', '/ps4', '/ps3', '/playstation', '/suscripciones', '/streaming', '/digital', '/tienda', '/catalogo', '/productos', '/sorteos'].some(prefix => p === prefix || p.startsWith(prefix + '/'))
+  const isResellerStorefront = Boolean(route.params.shopSlug) && !isRecruitmentArea.value && !isResellerArea.value && !isAdminArea.value
+  const isStorefrontRoute = isResellerStorefront || ['/', '/combos', '/paquetes', '/ofertas', '/juegos', '/gaming', '/videojuegos', '/ps5', '/ps4', '/ps3', '/playstation', '/suscripciones', '/streaming', '/digital', '/tienda', '/catalogo', '/productos', '/sorteos'].some(prefix => p === prefix || p.startsWith(prefix + '/'))
   if (!isStorefrontRoute) {
     await router.push({ path: '/', query: { promoPopup: '1' } })
   }
@@ -326,7 +360,7 @@ const handlePromoRibbonClick = async () => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-[#020617] text-white flex flex-col font-sans selection:bg-brand-accent selection:text-white relative overflow-hidden">
+  <div class="min-h-screen bg-[#020617] text-white flex flex-col font-sans selection:bg-brand-accent selection:text-white relative overflow-x-clip">
     <!-- Ambient Background Gradients -->
     <div class="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] rounded-full bg-brand-accent/20 blur-[120px] pointer-events-none"></div>
     <div class="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] rounded-full bg-blue-600/10 blur-[120px] pointer-events-none"></div>
@@ -349,20 +383,20 @@ const handlePromoRibbonClick = async () => {
     <header v-if="!isRecruitmentArea" class="bg-[#030712]/90 backdrop-blur-xl border-b border-white/[0.08] sticky top-0 z-30 transition-all shadow-lg shadow-black/20">
       <div class="container mx-auto px-3 sm:px-4 py-2.5 sm:py-3">
         <!-- Fila Principal: Logo + Status + Acciones / Navegación -->
-        <div class="flex items-center justify-between gap-3">
+        <div class="flex items-center justify-between gap-2 2xl:gap-3">
           <!-- 1. Logo & Identidad de Marca -->
-          <RouterLink :to="homeLink" class="flex items-center gap-2.5 sm:gap-3 group shrink-0">
+          <RouterLink :to="homeLink" class="flex items-center gap-2 sm:gap-2.5 group shrink-0">
             <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-sky-400 via-blue-600 to-indigo-600 flex items-center justify-center shadow-[0_0_20px_rgba(56,189,248,0.4)] border border-white/20 group-hover:scale-105 transition-transform">
               <svg class="w-4 h-4 sm:w-5 sm:h-5 text-white drop-shadow" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
             </div>
             <div>
-              <div class="flex items-center gap-1.5 sm:gap-2">
-                <h1 class="text-lg sm:text-xl font-black text-transparent bg-clip-text bg-gradient-to-r from-sky-400 via-blue-300 to-indigo-300 tracking-tight">STREAMEPRO</h1>
-                <span v-if="isClientArea" class="text-[9px] sm:text-[10px] font-mono font-black uppercase tracking-wider bg-sky-500/10 text-sky-400 border border-sky-500/20 px-1.5 py-0.2 rounded">Oficial</span>
+              <div class="flex items-center gap-1.5">
+                <h1 class="text-base xl:text-lg 2xl:text-xl font-black text-transparent bg-clip-text bg-gradient-to-r from-sky-400 via-blue-300 to-indigo-300 tracking-tight">STREAMEPRO</h1>
+                <span v-if="isClientArea" class="hidden 2xl:inline-block text-[10px] font-mono font-black uppercase tracking-wider bg-sky-500/10 text-sky-400 border border-sky-500/20 px-1.5 py-0.2 rounded">Oficial</span>
                 <span v-else-if="isResellerArea" class="text-[9px] sm:text-[10px] font-mono font-black uppercase tracking-wider bg-blue-500/20 text-blue-300 border border-blue-500/30 px-1.5 py-0.2 rounded">Distribuidores</span>
                 <span v-else-if="isAdminArea" class="text-[9px] sm:text-[10px] font-mono font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.2 rounded">Mayorista Central</span>
               </div>
-              <p class="hidden sm:block text-[10px] text-slate-500 font-medium tracking-wide">
+              <p class="hidden 2xl:block text-[10px] text-slate-500 font-medium tracking-wide">
                 {{ isClientArea ? 'Tienda Oficial de Cuentas Premium & Tecnología' : isResellerArea ? 'Panel Exclusivo de Distribuidores' : 'Centro de Control & Inventario Proveedor' }}
               </p>
             </div>
@@ -374,11 +408,11 @@ const handlePromoRibbonClick = async () => {
             <span>Garantía Oficial • Entrega 10-60 min</span>
           </div>
 
-          <!-- 3. Navegación Desktop para Clientes (lg / xl) -->
-          <nav v-if="isClientArea" class="hidden xl:flex items-center gap-0.5 2xl:gap-1 text-xs font-bold bg-slate-900/70 backdrop-blur-xl p-1 rounded-2xl border border-white/[0.08] shadow-inner shrink-0">
+          <!-- 3. Navegación Desktop para Clientes (xl / 2xl) -->
+          <nav v-if="isClientArea" class="hidden xl:flex items-center gap-0.5 2xl:gap-1 text-[11px] 2xl:text-xs font-bold bg-slate-900/70 backdrop-blur-xl p-1 rounded-2xl border border-white/[0.08] shadow-inner min-w-0">
             <RouterLink 
               :to="homeLink" 
-              class="px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              class="px-2 2xl:px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer"
               :class="($route.path === '/' || ($route.params.shopSlug && !$route.params.section)) ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 font-black shadow-sm' : 'text-slate-300 hover:text-white hover:bg-white/[0.05]'"
             >
               <span>🌟</span>
@@ -388,7 +422,7 @@ const handlePromoRibbonClick = async () => {
             <RouterLink 
               v-if="isStreamingNavVisible"
               :to="getAppSectionLink('suscripciones')" 
-              class="px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              class="px-2 2xl:px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer"
               :class="(['/suscripciones', '/streaming', '/digital'].includes($route.path) || $route.params.section === 'suscripciones') ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 font-black shadow-sm' : 'text-slate-300 hover:text-white hover:bg-white/[0.05]'"
             >
               <span>🎬</span>
@@ -398,12 +432,12 @@ const handlePromoRibbonClick = async () => {
             <RouterLink 
               v-if="isCombosNavVisible"
               :to="getAppSectionLink('combos')" 
-              class="px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              class="px-2 2xl:px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer"
               :class="(['/combos', '/paquetes', '/ofertas'].includes($route.path) || $route.params.section === 'combos') ? 'bg-purple-500/20 text-pink-300 border border-purple-500/40 font-black shadow-sm' : 'text-slate-300 hover:text-white hover:bg-white/[0.05]'"
             >
               <span>🎁</span>
               <span>Combos</span>
-              <span v-if="activePackagesCount > 0" class="bg-pink-400/20 text-pink-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold border border-pink-400/30">
+              <span v-if="activePackagesCount > 0" class="hidden 2xl:inline-block bg-pink-400/20 text-pink-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold border border-pink-400/30">
                 {{ activePackagesCount }}
               </span>
             </RouterLink>
@@ -411,12 +445,12 @@ const handlePromoRibbonClick = async () => {
             <RouterLink 
               v-if="isGamingNavVisible"
               :to="getAppSectionLink('juegos')" 
-              class="px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              class="px-2 2xl:px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer"
               :class="(['/juegos', '/gaming', '/videojuegos', '/ps5', '/ps4', '/ps3', '/playstation'].some(p => $route.path === p || $route.path.startsWith(p + '/')) || $route.params.section === 'juegos') ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-black shadow-sm' : 'text-slate-300 hover:text-white hover:bg-white/[0.05]'"
             >
               <span>🎮</span>
               <span>Juegos</span>
-              <span class="bg-indigo-400/20 text-indigo-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold border border-indigo-400/30">
+              <span class="hidden 2xl:inline-block bg-indigo-400/20 text-indigo-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold border border-indigo-400/30">
                 +15K
               </span>
             </RouterLink>
@@ -424,24 +458,24 @@ const handlePromoRibbonClick = async () => {
             <RouterLink 
               v-if="isPhysicalNavVisible"
               :to="getAppSectionLink('tienda')" 
-              class="px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              class="px-2 2xl:px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer"
               :class="(['/tienda', '/catalogo', '/productos', '/p'].includes($route.path) || $route.params.section === 'tienda') ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black shadow-sm' : 'text-slate-300 hover:text-white hover:bg-white/[0.05]'"
             >
               <span>📦</span>
               <span>Físicos</span>
-              <span class="bg-amber-400/20 text-amber-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold border border-amber-400/30">
+              <span class="hidden 2xl:inline-block bg-amber-400/20 text-amber-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold border border-amber-400/30">
                 {{ publicPhysicalCount }}
               </span>
             </RouterLink>
 
             <RouterLink 
               :to="getAppSectionLink('sorteos')" 
-              class="px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              class="px-2 2xl:px-3 py-1.5 rounded-xl transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer"
               :class="(['/sorteos', '/sorteo', '/descuentos', '/embajadores'].includes($route.path) || $route.params.section === 'sorteos') ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black shadow-sm' : 'text-slate-300 hover:text-white hover:bg-white/[0.05]'"
             >
               <span>🎉</span>
               <span>Sorteos</span>
-              <span v-if="activeGiveawaysCount > 0" class="bg-amber-400/20 text-amber-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold border border-amber-400/30">
+              <span v-if="activeGiveawaysCount > 0" class="hidden 2xl:inline-block bg-amber-400/20 text-amber-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono font-bold border border-amber-400/30">
                 {{ activeGiveawaysCount }}
               </span>
             </RouterLink>
@@ -450,19 +484,19 @@ const handlePromoRibbonClick = async () => {
             <button 
               type="button"
               @click="openCustomerTools('calculator')" 
-              class="px-3 py-1.5 rounded-xl text-sky-300 hover:text-white bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 transition-all flex items-center gap-1.5 font-bold whitespace-nowrap cursor-pointer shadow-sm group" 
+              class="px-2 2xl:px-3 py-1.5 rounded-xl text-sky-300 hover:text-white bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 transition-all flex items-center gap-1 font-bold whitespace-nowrap cursor-pointer shadow-sm group" 
               title="Calculadora de Ahorro, Rastreo de Órdenes y Herramientas"
             >
               <span class="group-hover:rotate-12 transition-transform">🔧</span>
               <span>Herramientas</span>
-              <span class="bg-emerald-400 text-slate-950 text-[9px] font-black px-1.5 py-0.2 rounded-full font-mono">
+              <span class="hidden 2xl:inline-block bg-emerald-400 text-slate-950 text-[9px] font-black px-1.5 py-0.2 rounded-full font-mono">
                 AHORRO
               </span>
             </button>
 
             <RouterLink 
               to="/portal" 
-              class="px-3 py-1.5 rounded-xl text-slate-300 hover:text-white hover:bg-white/[0.05] transition-all flex items-center gap-1.5 whitespace-nowrap" 
+              class="px-2 2xl:px-3 py-1.5 rounded-xl text-slate-300 hover:text-white hover:bg-white/[0.05] transition-all flex items-center gap-1 whitespace-nowrap" 
               active-class="!bg-sky-500/15 !text-sky-300 !border !border-sky-500/30 font-bold shadow-sm"
             >
               <span>🔐</span>
@@ -471,7 +505,7 @@ const handlePromoRibbonClick = async () => {
 
             <RouterLink 
               to="/revendedores" 
-              class="px-3 py-1.5 rounded-xl text-amber-300 hover:text-white bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-all flex items-center gap-1.5 font-bold whitespace-nowrap" 
+              class="px-2 2xl:px-3 py-1.5 rounded-xl text-amber-300 hover:text-white bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-all flex items-center gap-1 font-bold whitespace-nowrap" 
               active-class="!bg-amber-500/20 !text-amber-200 !border-amber-500/40 shadow-sm"
             >
               <span>🚀</span>
@@ -830,7 +864,7 @@ const handlePromoRibbonClick = async () => {
     </footer>
 
     <!-- Modal de Mi Cuenta & Registro Rápido -->
-    <UserProfileModal v-model="showProfileModal" @profileSaved="handleProfileSaved" />
+    <UserProfileModal v-model="showProfileModal" @profileSaved="handleProfileSaved" @openGiftCards="handleOpenGiftCardsFromApp" />
 
     <!-- Modal Centro de Herramientas & Calculadora StreamePro -->
     <CustomerToolsHubModal v-model="showCustomerToolsModal" :initial-tab="customerToolsModalTab" />
@@ -863,7 +897,7 @@ const handlePromoRibbonClick = async () => {
         v-if="showScrollTop"
         type="button"
         @click="scrollToTop"
-        class="fixed bottom-32 right-3 sm:bottom-6 sm:right-6 z-30 p-2.5 sm:p-3 rounded-full bg-slate-900/90 hover:bg-slate-800 text-sky-400 hover:text-white border border-sky-500/40 shadow-xl shadow-black/50 backdrop-blur-md transition-all transform hover:scale-110 active:scale-95 cursor-pointer"
+        class="fixed bottom-36 right-3 sm:bottom-24 sm:right-6 z-30 p-2.5 sm:p-3 rounded-full bg-slate-900/90 hover:bg-slate-800 text-sky-400 hover:text-white border border-sky-500/40 shadow-xl shadow-black/50 backdrop-blur-md transition-all transform hover:scale-110 active:scale-95 cursor-pointer"
         title="Volver al inicio"
         aria-label="Volver al inicio"
       >

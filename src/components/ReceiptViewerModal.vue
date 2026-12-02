@@ -466,7 +466,7 @@ const downloadReceipt = () => {
           </button>
 
           <button 
-            v-if="canConfirmClose && order?.status !== 'Dispatched' && order?.status !== 'Confirmado' && order?.status !== 'Aprobado'"
+            v-if="canConfirmClose && order?.status !== 'Dispatched' && order?.status !== 'Confirmado' && order?.status !== 'Aprobado' && order?.status !== 'Entregado'"
             @click="handleConfirmClose" 
             class="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black rounded-xl text-xs transition-all shadow-lg shadow-emerald-500/20 flex items-center gap-1.5 cursor-pointer"
           >

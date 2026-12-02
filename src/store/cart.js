@@ -159,7 +159,18 @@ export const useCartStore = defineStore('cart', {
             const isPrim = item.licenseType === 'primary' || (item.planLabel && item.planLabel.includes('Primaria'))
             const newPvp = isPrim ? game.effectivePrimaryPrice : game.effectiveSecondaryPrice
             if (newPvp && newPvp !== item.clientPrice) {
+              const pKey = (isPrim ? game.bestFulfillmentPrimary : game.bestFulfillmentSecondary) || item.providerKey || game.visibleProviderKey || 'argentinaplay'
+              const pData = game.providers?.[pKey] || {}
+              const nextCost = isPrim
+                ? (game.actualPurchaseCostPrimary || pData.costPrimary || pData.primaryPrice || game.minCostPrimary || game.baseCostPrimary || newPvp)
+                : (game.actualPurchaseCostSecondary || pData.costSecondary || pData.secondaryPrice || game.minCostSecondary || game.baseCostSecondary || newPvp)
               item.clientPrice = newPvp
+              item.providerCost = nextCost
+              item.resellerProfit = isPrim
+                ? (game.resellerPrimaryProfit || Math.max(1000, Math.round(newPvp * 0.10)))
+                : (game.resellerSecondaryProfit || Math.max(800, Math.round(newPvp * 0.10)))
+              item.storeProfit = Math.max(0, newPvp - nextCost)
+              item.priceFormatted = `$${newPvp.toLocaleString('es-AR')} ARS`
               changed = true
             }
           }
@@ -185,16 +196,19 @@ export const useCartStore = defineStore('cart', {
           : `DISPOSITIVO ${idx + 1} - ${product.platform.toUpperCase()}`
       }))
 
-      // Comprobar si ya existe un item idéntico (mismo producto, plan y correo de activación)
-      const existingItem = this.items.find(i => 
-        i.id === product.id && 
+      // Comprobar si ya existe un item idéntico (mismo producto digital, plan y correo de activación)
+      const existingItem = this.items.find(i =>
+        i.itemType === 'digital' &&
+        i.id === product.id &&
         i.planKey === planKey &&
-        i.itemType !== 'physical' &&
         (i.activationEmail || '') === (activationEmail || '')
       )
 
       if (existingItem) {
         existingItem.quantity++
+        if (profiles.length > 0) {
+          existingItem.profiles = [...(existingItem.profiles || []), ...profiles]
+        }
       } else {
         this.items.push({ 
           id: product.id,
@@ -387,15 +401,52 @@ export const useCartStore = defineStore('cart', {
       }
       this.persistCart()
     },
-    updateItemQuantity(index, delta) {
-      if (this.items[index]) {
-        this.items[index].quantity += delta
-        if (this.items[index].quantity <= 0) {
-          this.removeItem(index)
-          return
-        }
-        this.persistCart()
+    // AGREGAR TARJETA DE REGALO DIGITAL (GIFT CARD)
+    addGiftCardItem(giftCardPayload = {}) {
+      const amount = Math.round(Number(giftCardPayload.amount || giftCardPayload.clientPrice || 0))
+      if (amount <= 0) return null
+      const cardCode = String(giftCardPayload.code || giftCardPayload.id || `GC-${Date.now().toString(36).toUpperCase()}`).trim()
+      const priceToPay = Math.round(Number(giftCardPayload.clientPrice ?? giftCardPayload.priceToPay ?? amount))
+      const existing = this.items.find(i => i.itemType === 'giftcard' && i.id === cardCode)
+      if (existing) {
+        existing.quantity++
+      } else {
+        this.items.push({
+          cartItemKey: `gift_${cardCode}`,
+          id: cardCode,
+          name: giftCardPayload.name || `Gift Card StreamePro $${amount.toLocaleString('es-AR')}`,
+          platform: 'Gift Card',
+          category: 'Tarjetas de Regalo',
+          planKey: 'giftcard_code',
+          planLabel: giftCardPayload.planLabel || `Vale digital por $${amount.toLocaleString('es-AR')}`,
+          units: 1,
+          clientPrice: priceToPay,
+          amountValue: amount,
+          discountPercent: Number(giftCardPayload.discountPercent || 0),
+          recipientName: giftCardPayload.recipientName || '',
+          recipientEmail: giftCardPayload.recipientEmail || '',
+          message: giftCardPayload.message || '',
+          pendingGiftCardDraft: giftCardPayload.pendingGiftCardDraft || null,
+          quantity: 1,
+          itemType: 'giftcard'
+        })
       }
+      this.persistCart()
+      return cardCode
+    },
+    updateItemQuantity(index, delta) {
+      const target = this.items[index]
+      if (!target) return
+      const nextQty = target.quantity + delta
+      if (nextQty <= 0) {
+        this.removeItem(index)
+        return
+      }
+      if (delta > 0 && target.itemType === 'physical' && Number(target.stock) > 0 && nextQty > Number(target.stock)) {
+        return
+      }
+      target.quantity = nextQty
+      this.persistCart()
     },
     removeItem(index) {
       this.items.splice(index, 1)

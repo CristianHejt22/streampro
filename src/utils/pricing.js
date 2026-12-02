@@ -10,8 +10,10 @@ export function parseArgentinePrice(val) {
   if (!val) return 0
 
   let str = String(val).trim()
-  // Remover símbolo de pesos y espacios
-  str = str.replace(/\$/g, '').trim()
+  const isNegative = str.startsWith('-')
+  // Remover símbolo de pesos, monedas (ARS, USD, etc.) y caracteres no numéricos conservando dígitos, puntos y comas
+  str = str.replace(/[^0-9.,]/g, '').trim()
+  if (!str) return 0
 
   // Si contiene coma decimal (formato estándar argentino: 7.028,00)
   if (str.includes(',')) {
@@ -31,11 +33,12 @@ export function parseArgentinePrice(val) {
     }
   }
 
-  // Quitar cualquier carácter que no sea dígito o punto
+  // Quitar cualquier carácter que no sea dígito o punto decimal
   str = str.replace(/[^0-9.]/g, '')
 
   const num = parseFloat(str)
-  return isNaN(num) ? 0 : num
+  if (isNaN(num)) return 0
+  return isNegative ? -num : num
 }
 
 export function formatArgentinePrice(val) {

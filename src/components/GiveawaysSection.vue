@@ -137,7 +137,7 @@ const submitParticipation = () => {
   }
   myLookupPhone.value = entryForm.value.phone
   lastIssuedPass.value = res.entry
-  toast.add(`🎉 ¡Inscripto en ${selectedGiveaway.value.title}! Ticket #${String(res.entry.startTicket).padStart(4, '0')}`, 'success')
+  toast.add(`🎉 ¡Inscripto en ${selectedGiveaway.value.title}! Número #${res.entry.luckyNumbers?.[0] || String(res.entry.startTicket).padStart(4, '0')}`, 'success')
 }
 
 const buildGiveawayShareUrl = (giveaway, invToken = '') => {
@@ -225,7 +225,7 @@ const submitDiscountApplication = () => {
         <div class="flex flex-wrap gap-2.5 shrink-0">
           <!-- Botón Sorteador en Vivo (SOLO ADMINISTRADOR) -->
           <button
-            v-if="adminStore.isAuthenticated"
+            v-if="adminStore.serverAuthStatus?.authenticated"
             type="button"
             @click="showLiveDrawModal = true"
             class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-fuchsia-600 to-indigo-600 hover:from-fuchsia-500 hover:to-indigo-500 text-white font-black text-xs shadow-lg transition cursor-pointer flex items-center gap-1.5"

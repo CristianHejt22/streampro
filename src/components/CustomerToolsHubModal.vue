@@ -268,6 +268,9 @@ const addCalculatedComboToCart = () => {
   })
 
   if (addedCount === 0) {
+    if (selected.some(s => s.category === 'gaming') && !adminStore.isGamingCatalogLoaded && typeof adminStore.loadFullGamingCatalog === 'function') {
+      adminStore.loadFullGamingCatalog().catch(() => {})
+    }
     toast.add('Cargando catálogo actualizado. Intenta nuevamente en un segundo.', 'warning')
     return
   }
@@ -333,13 +336,10 @@ const trackOrder = async () => {
     return idMatch || phoneMatch || emailMatch
   }
 
-  // Buscar primero en los stores locales de pedidos digitales, gaming y físicos
-  const allDigitalOrders = [
-    ...(adminStore.orders || []),
-    ...(adminStore.gamingOrders || [])
-  ]
-  const foundDigital = allDigitalOrders.find(matchesOrder)
-  const foundPhysical = !foundDigital ? (adminStore.physicalOrders || []).find(matchesOrder) : null
+  // Buscar primero en los stores locales de pedidos digitales (incluye gaming) y físicos
+  const allDigitalOrders = [...(adminStore.orders || [])]
+  const foundDigital = adminStore.isAuthenticated ? allDigitalOrders.find(matchesOrder) : null
+  const foundPhysical = (adminStore.isAuthenticated && !foundDigital) ? (adminStore.physicalOrders || []).find(matchesOrder) : null
 
   if (foundDigital) {
     orderSearchResult.value = {
@@ -348,7 +348,7 @@ const trackOrder = async () => {
       title: `${foundDigital.platform || foundDigital.gameTitle || foundDigital.serviceName || 'Suscripción Digital'} - ${foundDigital.planLabel || 'Oficial'}`,
       status: foundDigital.status || 'pending',
       date: foundDigital.createdAt ? new Date(foundDigital.createdAt).toLocaleDateString('es-AR') : 'Hoy',
-      pin: foundDigital.pin || foundDigital.accountDetails?.pin || 'Asignado en WhatsApp',
+      pin: foundDigital.pin || foundDigital.accountDetails?.pin || 'Asignado en Portal',
       email: foundDigital.email || foundDigital.accountDetails?.email || 'Entregado por WhatsApp',
       profileName: foundDigital.profileName || foundDigital.accountDetails?.profile || foundDigital.planLabel || 'Perfil Personal Asignado',
       clientPhone: foundDigital.customerNumber || foundDigital.clientNumber || foundDigital.clientPhone || '',
@@ -372,7 +372,7 @@ const trackOrder = async () => {
     return
   }
 
-  // Consultar al endpoint seguro /api/order-lookup cuando el cliente consulta desde otro dispositivo
+  // Consultar al endpoint seguro /api/order-lookup cuando el cliente consulta desde cualquier dispositivo
   const rawExact = searchOrderQuery.value.trim().replace(/^#/, '')
   if (rawExact.length >= 4) {
     isSearchingOrder.value = true
@@ -386,12 +386,12 @@ const trackOrder = async () => {
       if (resp.ok && data?.success && Array.isArray(data.orders) && data.orders.length > 0) {
         const remote = data.orders[0]
         orderSearchResult.value = {
-          type: 'digital',
+          type: remote.orderType === 'physical' ? 'physical' : 'digital',
           id: remote.id,
           title: `${remote.platform || 'Pedido StreamePro'}${remote.planLabel ? ' · ' + remote.planLabel : ''}`,
           status: remote.status || 'pending',
           date: remote.createdAt ? new Date(remote.createdAt).toLocaleDateString('es-AR') : 'Reciente',
-          pin: remote.hasReceipt ? 'Comprobante recibido' : 'Confirmado al activar',
+          pin: remote.hasReceipt ? 'Comprobante adjunto' : 'En verificación',
           email: 'Entregado por WhatsApp oficial',
           profileName: remote.customerName ? `Titular: ${remote.customerName}` : (remote.planLabel || 'Entrega Digital'),
           clientPhone: remote.clientNumber || '',
@@ -473,7 +473,10 @@ const gamerRecommendation = computed(() => {
 
 const goToGamesCatalog = (licenseType) => {
   closeModal()
-  router.push('/juegos')
+  const slug = route.params?.shopSlug
+  const path = slug ? `/${slug}/juegos` : '/juegos'
+  const query = licenseType ? { lic: licenseType } : {}
+  router.push({ path, query }).catch(() => {})
 }
 
 // ==========================================
@@ -503,9 +506,11 @@ const guaranteePillars = [
 ]
 
 const copyText = (txt, msg) => {
-  if (!txt) return
+  if (!txt || !navigator.clipboard) return
   navigator.clipboard.writeText(txt).then(() => {
     toast.add(msg || 'Copiado al portapapeles', 'success')
+  }).catch(() => {
+    toast.add('No se pudo copiar automáticamente', 'warning')
   })
 }
 </script>

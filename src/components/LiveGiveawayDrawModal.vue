@@ -168,9 +168,44 @@ const triggerConfetti = () => {
   }, 25)
 }
 
+const secureRandomInt = (max) => {
+  const n = Math.max(1, Number(max) || 1)
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    const arr = new Uint32Array(1)
+    window.crypto.getRandomValues(arr)
+    return arr[0] % n
+  }
+  return Math.floor(Math.random() * n)
+}
+
+const activeDrawTimers = []
+const activeDrawIntervals = []
+const clearAllDrawTimers = () => {
+  while (activeDrawIntervals.length) {
+    clearInterval(activeDrawIntervals.pop())
+  }
+  while (activeDrawTimers.length) {
+    clearTimeout(activeDrawTimers.pop())
+  }
+  if (confettiInterval) {
+    clearInterval(confettiInterval)
+    confettiInterval = null
+  }
+  isRolling.value = false
+}
+
+watch(() => props.show, (open) => {
+  if (!open) clearAllDrawTimers()
+})
+
+onUnmounted(() => {
+  clearAllDrawTimers()
+})
+
 // Iniciar giro del bolillero de 6 dígitos
 const startDraw = () => {
   if (isRolling.value) return
+  clearAllDrawTimers()
   getAudioContext()
 
   let targetLuckyNumber = ''
@@ -182,21 +217,31 @@ const startDraw = () => {
       toast.add('No hay números de 6 dígitos registrados para este sorteo.', 'error')
       return
     }
-    // Filtrar números ya sorteados (ganador titular o suplentes anteriores)
-    const alreadyDrawn = new Set()
-    if (currentWinner.value) alreadyDrawn.add(currentWinner.value.luckyNumber)
-    drawnAlternates.value.forEach(a => alreadyDrawn.add(a.luckyNumber))
+    // Filtrar números y participantes ya sorteados (por número o titular para evitar doble premio)
+    const alreadyDrawnNums = new Set()
+    const alreadyDrawnPhones = new Set()
+    if (currentWinner.value) {
+      alreadyDrawnNums.add(currentWinner.value.luckyNumber)
+      if (currentWinner.value.phone) alreadyDrawnPhones.add(currentWinner.value.phone)
+    }
+    drawnAlternates.value.forEach(a => {
+      alreadyDrawnNums.add(a.luckyNumber)
+      if (a.phone) alreadyDrawnPhones.add(a.phone)
+    })
 
-    const available = summary.allLuckyNumbers.filter(ln => !alreadyDrawn.has(ln.luckyNumber))
-    const pool = available.length > 0 ? available : summary.allLuckyNumbers
+    const availableByPerson = summary.allLuckyNumbers.filter(
+      ln => !alreadyDrawnNums.has(ln.luckyNumber) && (!ln.phone || !alreadyDrawnPhones.has(ln.phone))
+    )
+    const availableByNum = summary.allLuckyNumbers.filter(ln => !alreadyDrawnNums.has(ln.luckyNumber))
+    const pool = availableByPerson.length > 0 ? availableByPerson : (availableByNum.length > 0 ? availableByNum : summary.allLuckyNumbers)
 
-    const pickIdx = Math.floor(Math.random() * pool.length)
+    const pickIdx = secureRandomInt(pool.length)
     const picked = pool[pickIdx]
     targetLuckyNumber = String(picked.luckyNumber)
     targetEntry = picked
   } else {
     // Modo bolillero libre: generar número al azar de 6 dígitos (100000 - 999999)
-    targetLuckyNumber = String(Math.floor(100000 + Math.random() * 900000))
+    targetLuckyNumber = String(100000 + secureRandomInt(900000))
   }
 
   isRolling.value = true
@@ -210,18 +255,20 @@ const startDraw = () => {
   const intervals = []
 
   reels.value.forEach((_, idx) => {
-    intervals[idx] = setInterval(() => {
+    const iv = setInterval(() => {
       if (!locked[idx]) {
-        reels.value[idx] = String(Math.floor(Math.random() * 10))
+        reels.value[idx] = String(secureRandomInt(10))
         if (Math.random() > 0.4) playReelTick(idx)
       }
     }, 45 + idx * 8)
+    intervals[idx] = iv
+    activeDrawIntervals.push(iv)
   })
 
   // Detener escalonadamente del dígito 0 al 5
   targetLuckyNumber.split('').forEach((digitChar, idx) => {
     const stopDelay = 1600 + idx * 420
-    setTimeout(() => {
+    const tm = setTimeout(() => {
       locked[idx] = true
       clearInterval(intervals[idx])
       reels.value[idx] = digitChar
@@ -261,6 +308,7 @@ const startDraw = () => {
         }
       }
     }, stopDelay)
+    activeDrawTimers.push(tm)
   })
 }
 

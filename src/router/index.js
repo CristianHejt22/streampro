@@ -133,7 +133,7 @@ const router = createRouter({
     },
     {
       path: '/ref/:ref',
-      alias: ['/tienda/:ref', '/r/:ref'],
+      alias: ['/r/:ref'],
       redirect: to => ({
         path: '/',
         query: { ...to.query, ref: to.params.ref }
@@ -141,7 +141,7 @@ const router = createRouter({
     },
     {
       path: '/portal',
-      alias: ['/cliente', '/clientes', '/boveda', '/vault', '/cuenta', '/perfil', '/portal-cliente', '/pedidos', '/mis-pedidos', '/boveda-cliente'],
+      alias: ['/cliente', '/clientes', '/boveda', '/vault', '/cuenta', '/mi-cuenta', '/perfil', '/portal-cliente', '/pedidos', '/mis-pedidos', '/boveda-cliente'],
       name: 'portal',
       component: CustomerPortal
     },
@@ -182,7 +182,7 @@ const router = createRouter({
       beforeEnter: (to, from, next) => {
         const reserved = [
           'suscripciones', 'combos', 'juegos', 'tienda', 'sorteos', 'seleccion',
-          'portal', 'crm', 'myprove', 'revendedores', 'catalogo', 'productos',
+          'portal', 'mi-cuenta', 'crm', 'myprove', 'revendedores', 'catalogo', 'productos',
           'gaming', 'videojuegos', 'streaming', 'digital', 'paquetes', 'ofertas',
           'ref', 'promo', 'p', 'j', 'api', 'admin', 'sw.js', 'favicon.svg'
         ]
@@ -201,7 +201,7 @@ const router = createRouter({
       beforeEnter: (to, from, next) => {
         const reserved = [
           'suscripciones', 'combos', 'juegos', 'tienda', 'sorteos', 'seleccion',
-          'portal', 'crm', 'myprove', 'revendedores', 'catalogo', 'productos',
+          'portal', 'mi-cuenta', 'crm', 'myprove', 'revendedores', 'catalogo', 'productos',
           'gaming', 'videojuegos', 'streaming', 'digital', 'paquetes', 'ofertas',
           'ref', 'promo', 'p', 'j', 'api', 'admin', 'sw.js', 'favicon.svg'
         ]

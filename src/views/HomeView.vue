@@ -484,14 +484,14 @@ const openSharePlaqueForCart = () => {
   const firstImg = items[0]?.image || (items[0]?.gameId ? gamesList.find(g => g.id === items[0].gameId)?.image : '') || ''
   sharePlaquePayload.value = {
     mode: items.length === 1 ? 'single' : 'multi',
-    productType: items[0]?.itemType === 'physical' ? 'physical' : items[0]?.itemType === 'gaming' ? 'gaming' : 'streaming',
+    productType: items[0]?.itemType === 'physical' ? 'physical' : items[0]?.itemType === 'gaming' ? 'gaming' : items[0]?.itemType === 'package' ? 'package' : items[0]?.itemType === 'giftcard' ? 'giftcard' : 'streaming',
     id: items.length === 1 ? (items[0].gameId || items[0].platform || items[0].id || '') : '',
     licenseType: items.length === 1 ? (items[0].licenseType || 'primary') : undefined,
     title: items.length === 1 ? items[0].name : `Mi Selección (${items.length} productos)`,
     subtitle: items.length === 1
       ? `${items[0].platform || items[0].planLabel || 'Oficial'} · Pedido verificado`
-      : `${items.length} productos elegidos · Total estimado $${Number(cartStore.totalClient || 0).toLocaleString('es-AR')} ARS`,
-    priceNumeric: items.length === 1 ? Number(items[0].clientPrice || 0) : Number(cartStore.totalClient || 0),
+      : `${items.length} productos elegidos · Total estimado $${Number(cartStore.total || 0).toLocaleString('es-AR')} ARS`,
+    priceNumeric: items.length === 1 ? Number(items[0].clientPrice || 0) : Number(cartStore.total || 0),
     image: firstImg,
     tag: items[0]?.platform || 'PEDIDO OFICIAL',
     items: items.slice(0, 4).map(it => {
@@ -1976,11 +1976,11 @@ const openClientGameInquiry = (prefillTitle = '') => {
   if (prefillTitle && String(prefillTitle).trim()) {
     clientGameInquiryForm.value.title = String(prefillTitle).trim()
   }
-  if (!clientGameInquiryForm.value.name && clientForm.value.name) {
-    clientGameInquiryForm.value.name = clientForm.value.name
+  if (!clientGameInquiryForm.value.name && (clientForm.value.fullName || clientForm.value.name)) {
+    clientGameInquiryForm.value.name = clientForm.value.fullName || clientForm.value.name
   }
-  if (!clientGameInquiryForm.value.phone && clientForm.value.phone) {
-    clientGameInquiryForm.value.phone = clientForm.value.phone
+  if (!clientGameInquiryForm.value.phone && (clientForm.value.whatsapp || clientForm.value.phone)) {
+    clientGameInquiryForm.value.phone = clientForm.value.whatsapp || clientForm.value.phone
   }
   showClientGameInquiry.value = true
 }
@@ -1991,8 +1991,8 @@ const submitClientGameInquiry = (alsoWhatsApp = false) => {
     toast.add('Ingresa el nombre del juego que deseas consultar o solicitar.', 'warning')
     return
   }
-  const cName = clientGameInquiryForm.value.name.trim() || clientForm.value.name || 'Cliente Web'
-  const cPhone = clientGameInquiryForm.value.phone.trim() || clientForm.value.phone || ''
+  const cName = clientGameInquiryForm.value.name.trim() || clientForm.value.fullName || clientForm.value.name || 'Cliente Web'
+  const cPhone = clientGameInquiryForm.value.phone.trim() || clientForm.value.whatsapp || clientForm.value.phone || ''
   const resId = clientForm.value.selectedResellerId || 'DIRECT'
   const resName = currentReseller.value?.storeName || currentReseller.value?.name || ''
 
@@ -2165,21 +2165,26 @@ const applyRouteParams = () => {
   }
 
   // Redirección y activación de sección física, digital, gaming, paquetes, sorteos o todo
-  if (route.query.sec === 'sorteos' || route.query.sorteo || ['/sorteos', '/sorteo', '/descuentos', '/embajadores'].some(p => route.path.toLowerCase() === p || route.path.toLowerCase().startsWith(p + '/'))) {
+  const secParam = String(route.params?.section || '').toLowerCase()
+  const pathLower = String(route.path || '/').toLowerCase()
+  const isResellerBase = Boolean(route.params?.shopSlug) && !secParam
+  const matchesPath = (prefixes) => !route.params?.shopSlug && prefixes.some(p => pathLower === p || pathLower.startsWith(p + '/'))
+
+  if (route.query.sec === 'sorteos' || route.query.sorteo || ['sorteos', 'sorteo', 'descuentos', 'embajadores'].includes(secParam) || matchesPath(['/sorteos', '/sorteo', '/descuentos', '/embajadores'])) {
     storeSection.value = 'sorteos'
-  } else if (route.query.sec === 'physical' || ['/tienda', '/catalogo', '/productos', '/p'].some(p => route.path.toLowerCase() === p || route.path.toLowerCase().startsWith(p + '/'))) {
+  } else if (route.query.sec === 'physical' || ['tienda', 'catalogo', 'productos', 'p'].includes(secParam) || matchesPath(['/tienda', '/catalogo', '/productos', '/p'])) {
     storeSection.value = 'physical'
-  } else if (route.query.sec === 'digital' || ['/suscripciones', '/streaming', '/digital'].some(p => route.path.toLowerCase() === p || route.path.toLowerCase().startsWith(p + '/'))) {
+  } else if (route.query.sec === 'digital' || ['suscripciones', 'streaming', 'digital'].includes(secParam) || matchesPath(['/suscripciones', '/streaming', '/digital'])) {
     storeSection.value = 'digital'
-  } else if (route.query.sec === 'gaming' || route.query.game || route.query.g || ['/juegos', '/gaming', '/videojuegos', '/ps5', '/ps4', '/ps3', '/playstation', '/juego', '/j'].some(p => route.path.toLowerCase() === p || route.path.toLowerCase().startsWith(p + '/'))) {
+  } else if (route.query.sec === 'gaming' || route.query.game || route.query.g || ['juegos', 'gaming', 'videojuegos', 'ps5', 'ps4', 'ps3', 'playstation'].includes(secParam) || matchesPath(['/juegos', '/gaming', '/videojuegos', '/ps5', '/ps4', '/ps3', '/playstation', '/juego', '/j'])) {
     storeSection.value = 'gaming'
-  } else if (route.query.sec === 'packages' || route.query.pkg || ['/combos', '/paquetes', '/ofertas'].some(p => route.path.toLowerCase() === p || route.path.toLowerCase().startsWith(p + '/'))) {
+  } else if (route.query.sec === 'packages' || route.query.pkg || ['combos', 'paquetes', 'ofertas'].includes(secParam) || matchesPath(['/combos', '/paquetes', '/ofertas'])) {
     storeSection.value = 'packages'
     if (route.query.pkg) {
       clientForm.value.isSharedUrl = true
       toast.add('¡Mostrando paquete promocional seleccionado!', 'info')
     }
-  } else if (route.query.sec === 'all' || route.path === '/') {
+  } else if (route.query.sec === 'all' || pathLower === '/' || isResellerBase) {
     storeSection.value = 'all'
   }
 
@@ -2297,7 +2302,7 @@ const applyRouteParams = () => {
       storeSection.value = 'digital'
       digitalPlatformFilter.value = platParam
       const cleanPlat = platParam.toLowerCase()
-      const streamingList = (products.value && products.value.length ? products.value : (adminStore.digitalProducts || []))
+      const streamingList = (products.value && products.value.length ? products.value : (adminStore.streamingProducts || []))
       const foundProd = streamingList.find(p => (p.platform || '').toLowerCase() === cleanPlat || (p.name || '').toLowerCase().includes(cleanPlat))
       if (foundProd) {
         openConfig(foundProd)
@@ -2755,7 +2760,7 @@ const homeFeaturedPhysicalDeals = computed(() => {
   const list = adminStore.physicalProducts || []
   const allowedCats = resellerShopConfig.value?.enabledPhysicalCategories || []
   const deals = list.filter(p => {
-    if (p.adminOnly || p.categoryId !== 'paginas' || (p.categoryIds && p.categoryIds.includes('paginas'))) return false
+    if (p.adminOnly || p.categoryId === 'paginas' || (Array.isArray(p.categoryIds) && p.categoryIds.includes('paginas'))) return false
     if (allowedCats.length > 0) {
       const pCatName = p.category || p.categoryName || p.categoryId || ''
       const inCats = allowedCats.some(c => 
@@ -2834,15 +2839,17 @@ const selectStoreSection = (sec, targetAnchor = null) => {
   delete query.sec
 
   if (sec === 'all' || sec === 'home') {
-    router.push({ path: '/', query }).catch(() => {})
+    router.push({ path: getSectionLink('home'), query }).catch(() => {})
   } else if (sec === 'digital') {
-    router.push({ path: '/suscripciones', query }).catch(() => {})
+    router.push({ path: getSectionLink('suscripciones'), query }).catch(() => {})
   } else if (sec === 'gaming') {
-    router.push({ path: '/juegos', query }).catch(() => {})
+    router.push({ path: getSectionLink('juegos'), query }).catch(() => {})
   } else if (sec === 'packages') {
-    router.push({ path: '/combos', query }).catch(() => {})
+    router.push({ path: getSectionLink('combos'), query }).catch(() => {})
   } else if (sec === 'physical') {
-    router.push({ path: '/tienda', query }).catch(() => {})
+    router.push({ path: getSectionLink('tienda'), query }).catch(() => {})
+  } else if (sec === 'sorteos') {
+    router.push({ path: getSectionLink('sorteos'), query }).catch(() => {})
   }
 
   if (targetAnchor && typeof document !== 'undefined') {
@@ -2857,11 +2864,11 @@ const toggleOnlyDiscounts = () => {
   if (onlyDiscountsFilter.value) {
     if (isPhysicalNavVisible.value) {
       if (currentPageSection.value !== 'physical') {
-        router.push({ path: '/tienda' })
+        router.push({ path: getSectionLink('tienda') })
       }
       toast.add(`🔥 Mostrando productos con ofertas y descuentos activos`, 'info')
     } else {
-      router.push({ path: '/combos' })
+      router.push({ path: getSectionLink('combos') })
       toast.add(`🎁 Mostrando combos y paquetes con descuento`, 'info')
     }
   } else {
@@ -2874,7 +2881,7 @@ const toggleFreeShipping = () => {
   freeShippingFilter.value = !freeShippingFilter.value
   if (freeShippingFilter.value) {
     if (currentPageSection.value !== 'physical') {
-      router.push({ path: '/tienda' })
+      router.push({ path: getSectionLink('tienda') })
     }
     toast.add('🚚 Mostrando solo productos con Envío Gratis (+$40.000)', 'info')
   } else {
@@ -3452,8 +3459,10 @@ const sendOrderToWhatsApp = () => {
     `\n🔐 *Mi Bóveda de Accesos:* https://streamepro.me/boveda\n` +
     `(Consulto mis accesos con mi número de celular y mi PIN)`
 
-  if (ord.digitalItems.length > 0) {
+  if (ord.digitalItems.length > 0 && !ord.isFullyPaidWithWallet && ord.total > 0) {
     message += `\n📎 Adjunto mi comprobante de transferencia bancaria para agilizar la entrega de mis cuentas (Tiempo estimado: 10 min a 1 hora).`
+  } else if (ord.digitalItems.length > 0 && ord.isFullyPaidWithWallet) {
+    message += `\n⚡ Pedido cubierto 100% con saldo de mi Tarjeta de Regalo / Billetera StreamePro. ¡Aguardo la activación de mis accesos!`
   }
   if (ord.physicalItems.length > 0) {
     message += `\n📦 Dirección de envío informada: ${ord.shippingAddress || 'A coordinar'}\nConsulto disponibilidad y costo final de envío.`
@@ -3524,6 +3533,10 @@ const submitOrder = async () => {
   const hasUploadedReceipt = Boolean(receiptFile.value)
   const receiptMeta = receiptFile.value || {}
 
+  const effectivePaymentMethod = (finalOrderTotal === 0 && walletAmountApplied > 0)
+    ? 'Billetera StreamePro (100% Cubierto)'
+    : clientForm.value.paymentMethod
+
   const orderSnapshot = {
     clientNumber: prevNum,
     customerName: clientForm.value.fullName,
@@ -3542,7 +3555,7 @@ const submitOrder = async () => {
     walletUsedAmount: walletAmountApplied,
     isFullyPaidWithWallet: (finalOrderTotal === 0 && walletAmountApplied > 0),
     total: finalOrderTotal,
-    paymentMethod: (finalOrderTotal === 0 && walletAmountApplied > 0) ? 'Billetera StreamePro (100% Cubierto)' : clientForm.value.paymentMethod,
+    paymentMethod: effectivePaymentMethod,
     hasReceipt: hasUploadedReceipt,
     receiptFileName: receiptMeta.fileName || null,
     receiptFileType: receiptMeta.fileType || null,
@@ -3550,7 +3563,53 @@ const submitOrder = async () => {
     date: new Date().toLocaleString()
   }
 
-  // Si se aplicó saldo de billetera, debitarlo de la cuenta del cliente
+  // Si seleccionó Mercado Pago y queda saldo > 0, validar y crear preferencia ANTES de registrar órdenes o debitar billetera
+  let precreatedMpData = null
+  if (clientForm.value.paymentMethod === 'mercadopago' && finalOrderTotal > 0) {
+    isProcessingMpPayment.value = true
+    try {
+      const mpDiscountRatio = cartSubtotalSnapshot > 0 ? Math.max(0.05, finalOrderTotal / cartSubtotalSnapshot) : 1
+      const activeSlug = route.params.shopSlug ? String(route.params.shopSlug) : ''
+      const res = await fetch('/api/create-preference', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: cartStore.items.map((item, idx) => ({
+            id: String(item.id || item.productKey || `ITEM-${idx + 1}`),
+            itemType: item.itemType || '',
+            title: String(item.title || item.baseName || item.name || item.planLabel || 'Servicio Digital StreamePro'),
+            description: String(item.platform ? `${item.platform} - ${item.planLabel || item.licenseLabel || 'Licencia'}` : 'Servicio Digital StreamePro'),
+            quantity: item.quantity || 1,
+            price: Math.max(1, Math.round(Number(item.price || item.clientPrice || 0) * mpDiscountRatio)),
+            image: item.image || ''
+          })),
+          orderId: prevNum,
+          walletAmountApplied,
+          returnShopSlug: activeSlug,
+          payerName: clientForm.value.fullName,
+          payerEmail: clientForm.value.email || '',
+          payerPhone: clientForm.value.whatsapp,
+          origin: window.location.origin,
+          customAccessToken: ((!isDirectSale.value && (resellerShopConfig.value?.mercadoPagoAccessToken || currentReseller.value?.mercadoPagoAccessToken))
+            ? (resellerShopConfig.value?.mercadoPagoAccessToken || currentReseller.value?.mercadoPagoAccessToken)
+            : (adminStore.mercadoPagoConfig?.accessToken || '')).trim()
+        })
+      })
+
+      const mpData = await res.json()
+      if (!res.ok || !mpData.success || !mpData.initPoint) {
+        throw new Error(mpData.error || 'No se pudo generar el link de pago seguro de Mercado Pago.')
+      }
+      precreatedMpData = mpData
+    } catch (mpErr) {
+      console.error('Error al iniciar Mercado Pago:', mpErr)
+      isProcessingMpPayment.value = false
+      toast.add(mpErr.message || 'Error al conectar con Mercado Pago. Puedes pagar por Transferencia Bancaria.', 'error')
+      return
+    }
+  }
+
+  // Si se aplicó saldo de billetera, debitarlo de la cuenta del cliente una vez confirmado el flujo
   if (walletAmountApplied > 0) {
     adminStore.chargeCustomerWallet({
       phoneOrId: clientForm.value.whatsapp,
@@ -3558,6 +3617,11 @@ const submitOrder = async () => {
       reason: 'Pago de compra en Checkout',
       orderId: prevNum
     })
+  }
+
+  // Emitir Gift Cards pendientes recién al confirmar el pedido
+  for (const gcItem of cartStore.items.filter(it => it.itemType === 'giftcard' && it.pendingGiftCardDraft)) {
+    adminStore.createGiftCard(gcItem.pendingGiftCardDraft)
   }
 
   // Guardar comprobante en la Mini Nube (IndexedDB) para consulta directa del Proveedor y Revendedor
@@ -3570,7 +3634,7 @@ const submitOrder = async () => {
         dataUrl: receiptMeta.dataUrl,
         customerName: clientForm.value.fullName,
         customerPhone: clientForm.value.whatsapp,
-        amount: cartStore.total
+        amount: finalOrderTotal
       })
     } catch (e) {
       console.warn('Error al guardar comprobante en mini nube:', e)
@@ -3589,7 +3653,7 @@ const submitOrder = async () => {
     }))
   } catch {}
 
-  const netMultiplier = cartSubtotalSnapshot > 0 ? Math.max(0.05, cartStore.total / cartSubtotalSnapshot) : 1
+  const netMultiplier = cartSubtotalSnapshot > 0 ? Math.max(0, finalOrderTotal / cartSubtotalSnapshot) : 1
   let countedPromoUse = false
   const createdDigitalOrderIds = []
 
@@ -3656,7 +3720,7 @@ const submitOrder = async () => {
       receiptFileName: receiptMeta.fileName || null,
       receiptFileType: receiptMeta.fileType || null,
       receiptFileSize: receiptMeta.fileSize || 0,
-      paymentMethod: clientForm.value.paymentMethod,
+      paymentMethod: effectivePaymentMethod,
       promoCode: verifiedCoupon?.code || null,
       promoDiscountAmount: linePromoDiscount,
       discountUserId: verifiedCoupon?.discountUserId || null,
@@ -3717,7 +3781,7 @@ const submitOrder = async () => {
       resellerId: isDirect ? 'DIRECT' : clientForm.value.selectedResellerId,
       source,
       items: physicalItems,
-      paymentMethod: clientForm.value.paymentMethod,
+      paymentMethod: effectivePaymentMethod,
       voucher: clientForm.value.transferVoucher || (hasUploadedReceipt ? `Comprobante en Nube (${receiptMeta.fileName})` : 'Sin comprobante adjunto'),
       hasReceipt: hasUploadedReceipt,
       receiptFileName: receiptMeta.fileName || null,
@@ -3796,79 +3860,41 @@ const submitOrder = async () => {
     return
   }
 
-  // 5. Si el medio de pago seleccionado es Mercado Pago: Crear preferencia y redirigir
-  if (clientForm.value.paymentMethod === 'mercadopago') {
-    isProcessingMpPayment.value = true
+  // 5. Si ya se generó la preferencia en Mercado Pago: notificar y redirigir
+  if (precreatedMpData?.initPoint) {
     try {
-      const mpDiscountRatio = cartSubtotalSnapshot > 0 ? Math.max(0.05, finalOrderTotal / cartSubtotalSnapshot) : 1
-      const res = await fetch('/api/create-preference', {
+      await fetch('/api/notify-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          items: cartStore.items.map((item, idx) => ({
-            id: String(item.id || item.productKey || `ITEM-${idx + 1}`),
-            title: String(item.title || item.baseName || item.name || item.planLabel || 'Servicio Digital StreamePro'),
-            description: String(item.platform ? `${item.platform} - ${item.planLabel || item.licenseLabel || 'Licencia'}` : 'Servicio Digital StreamePro'),
-            quantity: item.quantity || 1,
-            price: Math.max(1, Math.round(Number(item.price || item.clientPrice || 0) * mpDiscountRatio)),
-            image: item.image || ''
-          })),
+          order: {
+            ...orderSnapshot,
+            id: prevNum,
+            clientNumber: prevNum,
+            paymentMethod: 'Mercado Pago (Checkout Pro - En Proceso)',
+            pin: clientForm.value.pin
+          },
           orderId: prevNum,
-          payerName: clientForm.value.fullName,
-          payerEmail: clientForm.value.email || '',
-          payerPhone: clientForm.value.whatsapp,
-          origin: window.location.origin,
-          customAccessToken: ((!isDirectSale.value && (resellerShopConfig.value?.mercadoPagoAccessToken || currentReseller.value?.mercadoPagoAccessToken))
-            ? (resellerShopConfig.value?.mercadoPagoAccessToken || currentReseller.value?.mercadoPagoAccessToken)
-            : (adminStore.mercadoPagoConfig?.accessToken || '')).trim()
+          clientNumber: prevNum,
+          digitalOrderIds: createdDigitalOrderIds,
+          receipt: hasUploadedReceipt ? {
+            fileName: receiptMeta.fileName,
+            fileType: receiptMeta.fileType,
+            fileSize: receiptMeta.fileSize,
+            dataUrl: receiptMeta.dataUrl
+          } : null
         })
       })
-
-      const mpData = await res.json()
-      if (!res.ok || !mpData.success || !mpData.initPoint) {
-        throw new Error(mpData.error || 'No se pudo generar el link de pago seguro de Mercado Pago.')
-      }
-
-      // Notificar a Telegram que se inició el pago en MP
-      try {
-        await fetch('/api/notify-order', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            order: {
-              ...orderSnapshot,
-              id: prevNum,
-              clientNumber: prevNum,
-              paymentMethod: 'Mercado Pago (Checkout Pro - En Proceso)',
-              pin: clientForm.value.pin
-            },
-            orderId: prevNum,
-            clientNumber: prevNum,
-            digitalOrderIds: createdDigitalOrderIds,
-            receipt: hasUploadedReceipt ? {
-              fileName: receiptMeta.fileName,
-              fileType: receiptMeta.fileType,
-              fileSize: receiptMeta.fileSize,
-              dataUrl: receiptMeta.dataUrl
-            } : null
-          })
-        })
-      } catch (tgErr) {
-        console.warn('Telegram notify error:', tgErr)
-      }
-
-      cartStore.clearCart()
-      clearActivePromo()
-      showCheckoutModal.value = false
-      toast.add('⚡ Redirigiendo a la pasarela oficial de Mercado Pago...', 'info')
-      window.location.href = mpData.initPoint
-      return
-    } catch (mpErr) {
-      console.error('Error al iniciar Mercado Pago:', mpErr)
-      isProcessingMpPayment.value = false
-      toast.add(mpErr.message || 'Error al conectar con Mercado Pago. Puedes pagar por Transferencia Bancaria.', 'error')
-      return
+    } catch (tgErr) {
+      console.warn('Telegram notify error:', tgErr)
     }
+
+    cartStore.clearCart()
+    clearActivePromo()
+    showCheckoutModal.value = false
+    toast.add('⚡ Redirigiendo a la pasarela oficial de Mercado Pago...', 'info')
+    window.location.href = precreatedMpData.initPoint
+    return
   }
 
   // 5. Disparar y esperar notificación a Telegram (Transferencia Bancaria manual)
@@ -3923,7 +3949,7 @@ const submitOrder = async () => {
     pin: savedProfile.pin || '',
     shippingAddress: '',
     selectedResellerId: currentRef, // Mantener estado de sesión actual
-    paymentMethod: 'mercadopago',
+    paymentMethod: isMercadoPagoAvailable.value ? 'mercadopago' : 'transfer',
     transferVoucher: '',
     isSharedUrl: false
   }
@@ -4583,7 +4609,7 @@ const submitOrder = async () => {
 
             <!-- Enlace Limpio a Suscripciones -->
             <RouterLink 
-              to="/suscripciones" 
+              :to="getSectionLink('suscripciones')" 
               class="px-3.5 py-2 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-sky-400 hover:text-sky-300 border border-slate-700/80 text-xs font-bold transition-all flex items-center gap-1.5 group cursor-pointer"
             >
               <span>Ver catálogo de suscripciones</span>
@@ -4872,7 +4898,7 @@ const submitOrder = async () => {
             </div>
           </div>
           <RouterLink 
-            to="/suscripciones" 
+            :to="getSectionLink('suscripciones')" 
             class="px-4 py-2.5 rounded-xl bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 font-black text-xs border border-sky-500/40 transition-all flex items-center gap-1.5 shadow-sm group shrink-0 cursor-pointer"
           >
             <span>Ver todas las suscripciones ({{ products.length }})</span>
@@ -5029,7 +5055,7 @@ const submitOrder = async () => {
             </div>
           </div>
           <RouterLink 
-            to="/combos" 
+            :to="getSectionLink('combos')" 
             class="px-4 py-2.5 rounded-xl bg-pink-500/20 hover:bg-pink-500 text-pink-300 hover:text-white font-black text-xs border border-pink-500/40 transition-all flex items-center gap-1.5 shadow-sm group shrink-0 cursor-pointer"
           >
             <span>Ver todos los combos en oferta</span>
@@ -5249,7 +5275,7 @@ const submitOrder = async () => {
             </div>
           </div>
           <RouterLink 
-            to="/tienda" 
+            :to="getSectionLink('tienda')" 
             class="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition-all flex items-center gap-1.5 shadow-sm group shrink-0 cursor-pointer"
           >
             <span>Explorar catálogo completo ({{ adminStore.physicalProducts.length }} productos)</span>
@@ -5587,7 +5613,7 @@ const submitOrder = async () => {
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
             <RouterLink
-              to="/combos"
+              :to="getSectionLink('combos')"
               class="text-xs font-black bg-gradient-to-r from-purple-500/25 to-pink-500/25 hover:from-purple-500/40 hover:to-pink-500/40 text-pink-200 border border-pink-500/40 px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 shadow-sm transition"
             >
               <span>🎁</span>
@@ -5977,7 +6003,7 @@ const submitOrder = async () => {
       <!-- Banner de Navegación Cruzada hacia Combos y Tienda Física -->
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-6 border-t border-white/[0.08]">
         <RouterLink 
-          to="/combos" 
+          :to="getSectionLink('combos')" 
           class="p-5 rounded-2xl bg-gradient-to-r from-purple-950/60 via-slate-900 to-pink-950/40 border border-pink-500/30 hover:border-pink-500/60 transition-all flex items-center justify-between group shadow-lg cursor-pointer"
         >
           <div class="flex items-center gap-3.5">
@@ -5992,7 +6018,7 @@ const submitOrder = async () => {
 
         <RouterLink 
           v-if="isPhysicalNavVisible"
-          to="/tienda" 
+          :to="getSectionLink('tienda')" 
           class="p-5 rounded-2xl bg-gradient-to-r from-amber-950/60 via-slate-900 to-orange-950/40 border border-amber-500/30 hover:border-amber-500/60 transition-all flex items-center justify-between group shadow-lg cursor-pointer"
         >
           <div class="flex items-center gap-3.5">
@@ -6403,7 +6429,7 @@ const submitOrder = async () => {
       <!-- Banner de Navegación Cruzada hacia Suscripciones y Tienda Física -->
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-6 border-t border-white/[0.08]">
         <RouterLink 
-          to="/suscripciones" 
+          :to="getSectionLink('suscripciones')" 
           class="p-5 rounded-2xl bg-gradient-to-r from-sky-950/60 via-slate-900 to-blue-950/40 border border-sky-500/30 hover:border-sky-500/60 transition-all flex items-center justify-between group shadow-lg cursor-pointer"
         >
           <div class="flex items-center gap-3.5">
@@ -6418,7 +6444,7 @@ const submitOrder = async () => {
 
         <RouterLink 
           v-if="isPhysicalNavVisible"
-          to="/tienda" 
+          :to="getSectionLink('tienda')" 
           class="p-5 rounded-2xl bg-gradient-to-r from-amber-950/60 via-slate-900 to-orange-950/40 border border-amber-500/30 hover:border-amber-500/60 transition-all flex items-center justify-between group shadow-lg cursor-pointer"
         >
           <div class="flex items-center gap-3.5">
@@ -6490,7 +6516,7 @@ const submitOrder = async () => {
       <div v-if="curatedBlackFridayGames.length > 0" class="bg-slate-950/85 border border-amber-500/30 rounded-2xl p-3.5 space-y-2.5">
         <div class="flex items-center justify-between text-xs">
           <span class="font-black text-amber-300 uppercase tracking-wider">{{ adminStore.marketingCampaign?.gamingFeaturedSectionTitle || '⭐ Ofertas Destacadas' }}</span>
-          <RouterLink v-if="packageCategoryCounts.gaming > 0" to="/combos" class="text-[11px] text-pink-300 hover:text-white font-bold">
+          <RouterLink v-if="packageCategoryCounts.gaming > 0" :to="getSectionLink('combos')" class="text-[11px] text-pink-300 hover:text-white font-bold">
             🎁 Ver Combos por Títulos →
           </RouterLink>
         </div>
@@ -7217,7 +7243,7 @@ const submitOrder = async () => {
       <!-- Banner de Navegación Cruzada hacia Suscripciones y Combos -->
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-6 border-t border-white/[0.08]">
         <RouterLink 
-          to="/suscripciones" 
+          :to="getSectionLink('suscripciones')" 
           class="p-5 rounded-2xl bg-gradient-to-r from-sky-950/60 via-slate-900 to-blue-950/40 border border-sky-500/30 hover:border-sky-500/60 transition-all flex items-center justify-between group shadow-lg cursor-pointer"
         >
           <div class="flex items-center gap-3.5">
@@ -7231,7 +7257,7 @@ const submitOrder = async () => {
         </RouterLink>
 
         <RouterLink 
-          to="/combos" 
+          :to="getSectionLink('combos')" 
           class="p-5 rounded-2xl bg-gradient-to-r from-purple-950/60 via-slate-900 to-pink-950/40 border border-pink-500/30 hover:border-pink-500/60 transition-all flex items-center justify-between group shadow-lg cursor-pointer"
         >
           <div class="flex items-center gap-3.5">
@@ -7264,14 +7290,14 @@ const submitOrder = async () => {
         </div>
         <div class="flex flex-wrap items-center justify-center gap-3 pt-2">
           <RouterLink 
-            to="/suscripciones" 
+            :to="getSectionLink('suscripciones')" 
             class="px-5 py-3 rounded-xl bg-gradient-to-r from-sky-400 to-blue-500 text-slate-950 font-black text-xs transition-all shadow-md shadow-sky-500/20 hover:scale-[1.02] flex items-center gap-2 cursor-pointer"
           >
             <span>🎬</span>
             <span>Ver Suscripciones Digitales (8)</span>
           </RouterLink>
           <RouterLink 
-            to="/combos" 
+            :to="getSectionLink('combos')" 
             class="px-5 py-3 rounded-xl bg-gradient-to-r from-purple-500 via-pink-500 to-rose-500 text-white font-black text-xs transition-all shadow-md shadow-pink-500/20 hover:scale-[1.02] flex items-center gap-2 cursor-pointer"
           >
             <span>🎁</span>
@@ -7957,7 +7983,7 @@ const submitOrder = async () => {
       <!-- Banner de Navegación Cruzada hacia Suscripciones y Combos -->
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-6 border-t border-white/[0.08]">
         <RouterLink 
-          to="/suscripciones" 
+          :to="getSectionLink('suscripciones')" 
           class="p-5 rounded-2xl bg-gradient-to-r from-sky-950/60 via-slate-900 to-blue-950/40 border border-sky-500/30 hover:border-sky-500/60 transition-all flex items-center justify-between group shadow-lg cursor-pointer"
         >
           <div class="flex items-center gap-3.5">
@@ -7971,7 +7997,7 @@ const submitOrder = async () => {
         </RouterLink>
 
         <RouterLink 
-          to="/combos" 
+          :to="getSectionLink('combos')" 
           class="p-5 rounded-2xl bg-gradient-to-r from-purple-950/60 via-slate-900 to-pink-950/40 border border-pink-500/30 hover:border-pink-500/60 transition-all flex items-center justify-between group shadow-lg cursor-pointer"
         >
           <div class="flex items-center gap-3.5">
@@ -9273,7 +9299,7 @@ const submitOrder = async () => {
               <span>¡Sumaste Chances Automáticas en Sorteos!</span>
             </span>
             <RouterLink
-              to="/sorteos"
+              :to="getSectionLink('sorteos')"
               @click="showOrderSuccessModal = false"
               class="text-[10px] font-black bg-amber-400 text-slate-950 px-2.5 py-1 rounded-lg hover:bg-amber-300 transition"
             >
@@ -9298,8 +9324,8 @@ const submitOrder = async () => {
           </div>
         </div>
 
-        <!-- PASO 2: DATOS BANCARIOS (SI TIENE STREAMING / DIGITAL) -->
-        <div v-if="lastPlacedOrder.digitalItems.length > 0" class="bg-gradient-to-br from-indigo-950/40 via-slate-950 to-slate-950 p-5 rounded-2xl border border-brand-accent/40 space-y-3">
+        <!-- PASO 2: DATOS BANCARIOS (SI TIENE STREAMING / DIGITAL Y QUEDA SALDO A TRANSFERIR) -->
+        <div v-if="lastPlacedOrder.digitalItems.length > 0 && !lastPlacedOrder.isFullyPaidWithWallet && Number(lastPlacedOrder.total || 0) > 0" class="bg-gradient-to-br from-indigo-950/40 via-slate-950 to-slate-950 p-5 rounded-2xl border border-brand-accent/40 space-y-3">
           <div class="flex items-center justify-between">
             <span class="text-xs font-bold text-brand-accent uppercase tracking-wider flex items-center gap-1.5">
               <span>💳</span>
@@ -9371,9 +9397,13 @@ const submitOrder = async () => {
             </div>
             <span class="text-emerald-400 font-bold shrink-0">✓ Verificando</span>
           </div>
-          <div v-else class="text-[11px] text-amber-300/90 flex items-center gap-1.5">
+          <div v-else-if="!lastPlacedOrder.isFullyPaidWithWallet && Number(lastPlacedOrder.total || 0) > 0" class="text-[11px] text-amber-300/90 flex items-center gap-1.5">
             <span>ℹ️</span>
             <span>No adjuntaste comprobante. Puedes consultarlo o reportarlo desde tu Bóveda de Clientes.</span>
+          </div>
+          <div v-else class="text-[11px] text-emerald-300 flex items-center gap-1.5">
+            <span>⚡</span>
+            <span>Abonado 100% con tu saldo de Billetera StreamePro. Sin transferencia adicional requerida.</span>
           </div>
         </div>
 
@@ -9396,7 +9426,7 @@ const submitOrder = async () => {
           >
             <span class="text-base">💬</span>
             <span>Enviar comprobante o consultar por WhatsApp (Opcional)</span>
-            <span class="text-[10px] bg-slate-950/40 px-2 py-0.5 rounded-full font-mono text-emerald-400 font-bold">+54 9 291 565-8321</span>
+            <span class="text-[10px] bg-slate-950/40 px-2 py-0.5 rounded-full font-mono text-emerald-400 font-bold">{{ lastPlacedOrder.isDirect ? (lastPlacedOrder.providerBankInfo?.whatsapp || adminStore.adminAuth?.whatsapp || '+54 9 291 565-8321') : (lastPlacedOrder.reseller?.shopConfig?.whatsapp || lastPlacedOrder.reseller?.contactNumber || lastPlacedOrder.reseller?.whatsapp || '+54 9 291 565-8321') }}</span>
           </button>
 
           <div class="flex justify-center pt-1">
@@ -9491,10 +9521,10 @@ const submitOrder = async () => {
           <div class="grid grid-cols-2 gap-2">
             <button 
               type="button" 
-              @click="selectedGameConsole = 'PS5'"
+              @click="setGameConsole(selectedGamingProduct.id, 'PS5')"
               :class="[
                 'p-2.5 sm:p-3 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer',
-                selectedGameConsole === 'PS5' 
+                getGameSelectedConsole(selectedGamingProduct) === 'PS5' 
                   ? 'bg-blue-600/30 border-blue-400 text-white shadow-lg ring-2 ring-blue-500/40' 
                   : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800'
               ]"
@@ -9506,10 +9536,10 @@ const submitOrder = async () => {
             </button>
             <button 
               type="button" 
-              @click="selectedGameConsole = 'PS4'"
+              @click="setGameConsole(selectedGamingProduct.id, 'PS4')"
               :class="[
                 'p-2.5 sm:p-3 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer',
-                selectedGameConsole === 'PS4' 
+                getGameSelectedConsole(selectedGamingProduct) === 'PS4' 
                   ? 'bg-sky-600/30 border-sky-400 text-white shadow-lg ring-2 ring-sky-500/40' 
                   : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800'
               ]"
@@ -10357,7 +10387,7 @@ const submitOrder = async () => {
     <!-- Modal Opciones de Cuenta & Perfil de Cliente -->
     <UserProfileModal
       v-model="showUserProfileModal"
-      @openGiftCards="giftCardModalTab = 'create'; showGiftCardModal = true"
+      @openGiftCards="giftCardModalTab = (typeof $event === 'string' ? $event : $event?.tab) || 'create'; showGiftCardModal = true"
     />
 
     <!-- Modal Centro de Herramientas & Calculadora StreamePro -->

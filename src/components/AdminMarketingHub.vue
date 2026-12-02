@@ -1010,8 +1010,8 @@ const sendPartnerWhatsApp = () => {
   window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(partnerInviteCopy.value)}`, '_blank')
 }
 
-const approveResellerApp = (app) => {
-  const res = adminStore.approveResellerApplication(app.id)
+const approveResellerApp = async (app) => {
+  const res = await adminStore.approveResellerApplication(app.id)
   if (res.error) {
     toast.add(res.error, 'error')
     return
@@ -1031,12 +1031,13 @@ const rejectResellerApp = (app) => {
 
 const sendStarterKitWhatsApp = (app) => {
   const origin = seoForm.value.canonicalUrl || 'https://streamepro.me'
-  const cleanPhone = String(app.whatsapp || '').replace(/[^0-9]/g, '')
+  const cleanPhone = String(app?.whatsapp || app?.contactNumber || '').replace(/[^0-9]/g, '')
+  const shopSlugOrId = app?.shopConfig?.slug || app?.shopSlug || app?.createdResellerId || app?.id || 'RES-01'
   const msg = `📦🚀 *KIT DE BIENVENIDA — DISTRIBUIDOR OFICIAL STREAMEPRO*\n\n` +
     `¡Hola ${app.fullName || app.name}! Te damos la bienvenida oficial al equipo de distribuidores.\n\n` +
     `📍 *Tus Herramientas Clave para Empezar a Vender Hoy:*\n` +
     `1. *Tu Panel de Control Mayorista:* ${origin}/crm\n` +
-    `2. *Tu Tienda Personalizada para Clientes:* ${origin}/tienda/${app.createdResellerId || 'RES-01'}\n` +
+    `2. *Tu Tienda Personalizada para Clientes:* ${origin}/${shopSlugOrId}\n` +
     `3. *Generador de Placas y Flyers HD:* Accedé a tu panel y compartí con 1 clic en tus estados.\n` +
     `4. *Soporte y Garantías:* Todas las cuentas cuentan con SLA y reemplazo asegurado.\n\n` +
     `Cualquier consulta sobre cómo cargar saldo o despachar tu primer pedido, estamos a tu disposición.`
@@ -2508,7 +2509,7 @@ const clearClicksHistory = () => {
           </div>
           <button
             type="button"
-            @click="openAdminReelsStudio({ services: true })"
+            @click="openAdminReelsStudio((adminStore.computedPackages || adminStore.packages || []).find(p => p.active) || { services: [] })"
             class="w-full py-2 px-3 rounded-xl bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border border-purple-500/30 text-xs font-bold transition cursor-pointer"
           >
             Crear Reel Combo

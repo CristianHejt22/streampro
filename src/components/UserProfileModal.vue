@@ -57,6 +57,7 @@ const loadSavedProfile = () => {
       if (reg.birthDate && !profile.value.birthDate) profile.value.birthDate = reg.birthDate
       if (reg.name && !profile.value.name) profile.value.name = reg.name
       if (reg.email && !profile.value.email) profile.value.email = reg.email
+      if (reg.address && !profile.value.address) profile.value.address = reg.address
       if (reg.pin && !profile.value.pin) profile.value.pin = reg.pin
     }
   }
@@ -234,6 +235,7 @@ const handleLogout = () => {
     phone: '',
     email: '',
     address: '',
+    birthDate: '',
     pin: '',
     role: 'client'
   }
@@ -242,6 +244,9 @@ const handleLogout = () => {
 }
 
 watch(() => props.modelValue, (isOpen) => {
+  if (isOpen) {
+    loadSavedProfile()
+  }
   if (typeof document !== 'undefined') {
     document.body.style.overflow = isOpen ? 'hidden' : ''
   }
@@ -256,7 +261,7 @@ onUnmounted(() => {
 
 <template>
   <div v-if="modelValue" class="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5 pt-16 sm:pt-6 pb-6 overflow-y-auto overscroll-contain bg-slate-950/85 backdrop-blur-md animate-fade-in">
-    <div class="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl relative overflow-hidden space-y-6 max-h-[90vh] overflow-y-auto overscroll-contain custom-scrollbar">
+    <div class="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl relative space-y-6 max-h-[90vh] overflow-y-auto overscroll-contain custom-scrollbar">
       
       <!-- Fondo decorativo -->
       <div class="absolute -right-12 -top-12 w-40 h-40 bg-sky-500/10 rounded-full blur-3xl pointer-events-none"></div>

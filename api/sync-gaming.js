@@ -11,7 +11,7 @@ function isSafeExternalScrapeUrl(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl))
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
-    const host = parsed.hostname.toLowerCase()
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
     if (
       host === 'localhost' ||
       host === '0.0.0.0' ||
@@ -20,8 +20,15 @@ function isSafeExternalScrapeUrl(rawUrl) {
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^0x[0-9a-f]+$/i.test(host) ||
+      /^\d+$/.test(host) ||
+      /^::ffff:(?:127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[0-1])\.)/i.test(host) ||
+      host === '::1' ||
+      host === '::' ||
+      /^(fc|fd)[0-9a-f]{2}:/i.test(host) ||
+      /^fe[89ab][0-9a-f]:/i.test(host) ||
       host.endsWith('.local') ||
-      host === '[::1]'
+      host.endsWith('.internal')
     ) {
       return false
     }
@@ -49,9 +56,9 @@ export default async function handler(req, res) {
   if (shouldScrape) {
     const adminSession = extractAdminSession(req)
     const scrapeLimit = checkRateLimit(req, 'sync_gaming_scrape', {
-      maxRequests: adminSession ? 120 : 10,
+      maxRequests: adminSession ? 200 : 60,
       windowMs: 5 * 60 * 1000,
-      blockMs: 5 * 60 * 1000
+      blockMs: 2 * 60 * 1000
     })
     if (!scrapeLimit.allowed) {
       return sendRateLimitResponse(res, scrapeLimit)
@@ -112,8 +119,25 @@ export default async function handler(req, res) {
       const { scrapeAndSyncGamingCatalog } = await import('../scripts/sync-gaming-catalog.js')
       const liveResult = await scrapeAndSyncGamingCatalog({ writeFiles: false })
       if (liveResult && liveResult.success && Array.isArray(liveResult.products)) {
+        const compactProducts = liveResult.products.length > 2500
+          ? liveResult.products.map(p => ({
+              id: p.id,
+              title: p.title,
+              platform: p.platform,
+              category: p.category,
+              subcategory: p.subcategory,
+              baseCostPrimary: p.baseCostPrimary,
+              baseCostSecondary: p.baseCostSecondary,
+              effectivePrimaryPrice: p.effectivePrimaryPrice,
+              effectiveSecondaryPrice: p.effectiveSecondaryPrice,
+              ...(p.image ? { image: p.image } : {}),
+              ...(p.isBlackFriday ? { isBlackFriday: true, offerPct: p.offerPct || 25 } : {})
+            }))
+          : liveResult.products
         return res.status(200).json({
           ...liveResult,
+          compact: compactProducts !== liveResult.products,
+          products: compactProducts,
           scrapedLive: true,
           source: 'Live Multi-Store Scrape'
         })

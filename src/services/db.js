@@ -93,6 +93,7 @@ const _vaultMemoryCache = new Map()
 const _pendingWriteChains = new Map()
 let _vaultInitialized = false
 let _vaultEncryptionReady = false
+let _vaultResetEpoch = 0
 
 function cloneSafe(val) {
   if (val === null || val === undefined || typeof val !== 'object') return val
@@ -123,11 +124,14 @@ function writeStorageRaw(storageKey, serialized) {
 function queueEncryptedPersist(key, cleanValue) {
   if (typeof window === 'undefined' || !window.localStorage) return Promise.resolve(false)
 
+  const capturedEpoch = _vaultResetEpoch
   const prev = _pendingWriteChains.get(key) || Promise.resolve()
   const next = prev
     .then(async () => {
+      if (capturedEpoch !== _vaultResetEpoch) return false
       if (_vaultEncryptionReady) {
         const envelope = await encryptVaultJson(cleanValue)
+        if (capturedEpoch !== _vaultResetEpoch) return false
         return writeStorageRaw(STORAGE_PREFIX + key, JSON.stringify(envelope))
       }
       return writeStorageRaw(STORAGE_PREFIX + key, JSON.stringify(cleanValue))
@@ -205,8 +209,12 @@ export async function initSecureVaultV3() {
       const parsed = JSON.parse(raw)
       if (parsed && parsed.__v3vault === 1) {
         const plain = await decryptVaultJson(parsed)
-        const hardened = await migrateCredentialHashes(key, sanitizeSecurityObject(plain))
+        const cleanPlain = sanitizeSecurityObject(plain)
+        const hardened = await migrateCredentialHashes(key, cleanPlain)
         _vaultMemoryCache.set(key, hardened)
+        if (JSON.stringify(hardened) !== JSON.stringify(cleanPlain) && _vaultEncryptionReady) {
+          await queueEncryptedPersist(key, hardened)
+        }
       } else {
         const clean = await migrateCredentialHashes(key, sanitizeSecurityObject(parsed))
         _vaultMemoryCache.set(key, clean)
@@ -431,6 +439,8 @@ export function purgeLegacyPlaintextKeys() {
 
 export function clearDbAll() {
   try {
+    _vaultResetEpoch++
+    _pendingWriteChains.clear()
     _vaultMemoryCache.clear()
     Object.values(DB_KEYS).forEach(k => {
       localStorage.removeItem(STORAGE_PREFIX + k)
@@ -464,10 +474,28 @@ export function exportDatabaseBackup() {
     Object.values(DB_KEYS).forEach(k => {
       if (k === DB_KEYS.GAMING_PRODUCTS) return
       const val = loadDb(k, null)
-      if (k === DB_KEYS.ADMIN_AUTH && val) {
+      if (k === DB_KEYS.ADMIN_AUTH && val && typeof val === 'object') {
         const cleanAuth = { ...val }
         delete cleanAuth.password
+        delete cleanAuth.passwordHash
         backup[k] = cleanAuth
+      } else if (k === DB_KEYS.TELEGRAM_CONFIG && val && typeof val === 'object') {
+        const cleanTg = { ...val }
+        if (cleanTg.botToken) cleanTg.botToken = '[REDACTED]'
+        backup[k] = cleanTg
+      } else if (k === DB_KEYS.MERCADOPAGO_CONFIG && val && typeof val === 'object') {
+        const cleanMp = { ...val }
+        if (cleanMp.accessToken) cleanMp.accessToken = '[REDACTED]'
+        backup[k] = cleanMp
+      } else if (k === DB_KEYS.RESELLERS && Array.isArray(val)) {
+        backup[k] = val.map(r => {
+          if (!r || typeof r !== 'object') return r
+          const cr = { ...r }
+          delete cr.password
+          delete cr.passwordHash
+          if (cr.mercadoPagoAccessToken) cr.mercadoPagoAccessToken = '[REDACTED]'
+          return cr
+        })
       } else {
         backup[k] = val
       }

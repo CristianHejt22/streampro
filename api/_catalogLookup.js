@@ -476,15 +476,13 @@ async function resolveBasePreviewPayload(query = {}) {
 
     if (items.length > 1) {
       const isPhysicalGroup = items.every(i => i.type === 'physical')
-      const customHeadline = String(query.title || '').trim().slice(0, 68)
-      const headline = customHeadline || (isPhysicalGroup
+      const headline = isPhysicalGroup
         ? `Selección Destacada (${items.length} Productos)`
-        : `Top Selección Gamer (${items.length} Títulos)`)
+        : `Top Selección Gamer (${items.length} Títulos)`
       const queryParams = new URLSearchParams()
       if (gamesCsv) queryParams.set('games', gamesCsv)
       if (prodsCsv) queryParams.set('prods', prodsCsv)
       if (refCode) queryParams.set('ref', refCode)
-      if (customHeadline) queryParams.set('title', customHeadline)
 
       const redirectParams = new URLSearchParams()
       redirectParams.set('sec', isPhysicalGroup ? 'physical' : 'gaming')
@@ -516,16 +514,7 @@ async function resolveBasePreviewPayload(query = {}) {
 
   // 3. Producto físico individual
   if (prodId) {
-    let foundProd = findPhysicalByIdOrSlug(prodId)
-    if (!foundProd) {
-      try {
-        const res = await fetch('https://streamepro.me/api/sync-revende', { signal: AbortSignal.timeout(2500) })
-        if (res.ok) {
-          const data = await res.json()
-          foundProd = (data.products || []).find(p => String(p.id).trim() === prodId) || null
-        }
-      } catch {}
-    }
+    const foundProd = findPhysicalByIdOrSlug(prodId)
     if (foundProd) {
       return buildSinglePhysicalPayload(formatPhysicalItem(foundProd), refCode)
     }
@@ -537,14 +526,14 @@ async function resolveBasePreviewPayload(query = {}) {
     const matchedKey = Object.keys(DEFAULT_PACKAGES_META).find(k => k.toUpperCase() === cleanPkgId)
     const pkgMeta = matchedKey ? DEFAULT_PACKAGES_META[matchedKey] : {
       id: pkgId,
-      title: String(query.title || 'Combo Streaming Oficial Multi-Plataforma').slice(0, 72),
+      title: 'Combo Streaming Oficial Multi-Plataforma',
       description: 'Perfiles privados con PIN, calidad 4K HDR y garantía oficial por 30 días.',
       badge: '🎁 COMBO VIP',
-      originalPrice: parseArsNum(query.orig) || 0,
-      promoPrice: parseArsNum(query.price) || 15900,
+      originalPrice: 0,
+      promoPrice: 15900,
       image: 'https://streamepro.me/flyers/combos/combo-default.jpg',
       services: [
-        { platform: 'Max', planLabel: '4K HDR' },
+        { platform: 'Netflix', planLabel: '4K HDR' },
         { platform: 'Disney+', planLabel: 'VIP' },
         { platform: 'Max', planLabel: 'Platino' }
       ]
@@ -579,7 +568,7 @@ async function resolveBasePreviewPayload(query = {}) {
     )
     if (platKey) {
       const meta = STREAMING_PLATFORMS_META[platKey]
-      const minPrice = parseArsNum(query.price) || meta.minPrice
+      const minPrice = meta.minPrice
       const priceStr = `Desde $${minPrice.toLocaleString('es-AR')} ARS`
       return {
         mode: 'single',
@@ -688,9 +677,13 @@ async function resolveBasePreviewPayload(query = {}) {
   }
 
   const refQs = (!shopSlug && refCode) ? `?ref=${encodeURIComponent(refCode)}` : ''
+  const resolvedPayloadType = sec === 'physical'
+    ? 'physical'
+    : (['digital', 'streaming', 'suscripciones'].includes(sec) ? 'streaming' : 'gaming')
+
   return {
     mode: featuredItems.length > 1 ? 'multi' : 'catalog',
-    type: sec === 'physical' ? 'physical' : 'gaming',
+    type: resolvedPayloadType,
     refCode,
     shopSlug,
     headline,

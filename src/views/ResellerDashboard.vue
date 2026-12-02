@@ -160,6 +160,10 @@ const setPresetCatalogMode = (mode) => {
   }
 }
 
+const resellerStore = useResellerStore()
+const adminStore = useAdminStore()
+const toast = useToastStore()
+
 const initShopForm = () => {
   const cur = resellerStore.sessionUser || {}
   const cfg = cur.shopConfig || {}
@@ -207,22 +211,22 @@ const saveMyShopConfig = async () => {
   })
   if (res.success) {
     const physicalText = shopForm.value.showPhysical ? 'con Catálogo Físico HABILITADO' : 'con Catálogo Físico DESHABILITADO (Oculto)'
-    toast.add(`✓ ¡Tienda guardada con éxito! Link activo: streamepro.me/${cleanSlug} (${physicalText})`, 'success')
+    toast.add(`✓ ¡Tienda guardada con éxito! Link activo: ${getBaseOrigin()}/${cleanSlug} (${physicalText})`, 'success')
   } else {
     toast.add(res.error || 'Error al guardar la tienda', 'error')
   }
 }
 
 const copyShopShortUrl = () => {
-  const url = `https://streamepro.me/${shopForm.value.slug}`
+  const url = `${getBaseOrigin()}/${shopForm.value.slug}`
   if (navigator.clipboard) {
-    navigator.clipboard.writeText(url)
+    navigator.clipboard.writeText(url).catch(() => {})
     toast.add(`✓ Enlace copiado: ${url}`, 'success')
   }
 }
 
 const shareShopWhatsApp = () => {
-  const url = `https://streamepro.me/${shopForm.value.slug}`
+  const url = `${getBaseOrigin()}/${shopForm.value.slug}`
   const title = shopForm.value.storeName || 'Mi Tienda'
   const text = `👋 *¡Hola! Te invito a visitar mi tienda oficial:* *${title}*\n\n` +
     `🎬 Cuentas oficiales de Streaming con PIN Privado\n` +
@@ -254,10 +258,6 @@ const openReelsStudio = (item = null) => {
   reelsStudioPayload.value = item
   showReelsStudioModal.value = true
 }
-
-const resellerStore = useResellerStore()
-const adminStore = useAdminStore()
-const toast = useToastStore()
 
 // MODAL DE COMPROBANTE EN MINI NUBE (JPG, PNG, PDF)
 const showReceiptModal = ref(false)
@@ -512,8 +512,8 @@ const submitManualPurchase = () => {
     customerPhone: manualPurchaseForm.value.customerPhone.trim(),
     pinPreference: manualPurchaseForm.value.pinPreference,
     profiles: manualPurchaseForm.value.profiles,
-    payWithWallet: manualPurchaseForm.value.payWithWallet,
-    usePartialWallet: !manualPurchaseForm.value.payWithWallet && manualOrderPricing.value.walletAdj.isPartiallyCovered
+    payWithWallet: manualPurchaseForm.value.payWithWallet && manualOrderPricing.value.walletAdj.isFullyCovered,
+    usePartialWallet: manualPurchaseForm.value.payWithWallet && manualOrderPricing.value.walletAdj.isPartiallyCovered
   })
 
   if (result.success) {
@@ -1012,8 +1012,8 @@ const resellerPackageCalc = computed(() => {
 
 // Auto sugerir precio promo cuando cambia la lista de servicios seleccionados
 watch(() => resellerPackageForm.value.selectedServices, () => {
-  if (resellerPackageCalc.value.regular > 0 && (!resellerPackageForm.value.promoPrice || resellerPackageForm.value.promoPrice === 0)) {
-    const pct = Number(resellerPackageForm.value.discountPercent || 25)
+  if (resellerPackageCalc.value.regular > 0) {
+    const pct = Number(resellerPackageForm.value.discountPercent ?? 25)
     resellerPackageForm.value.promoPrice = Math.round((resellerPackageCalc.value.regular * (1 - pct / 100)) / 50) * 50
   }
 }, { deep: true, immediate: true })
@@ -1058,6 +1058,7 @@ const submitCreateResellerPackage = () => {
       title: '',
       description: '',
       badge: '🔥 25% OFF',
+      discountPercent: 25,
       selectedServices: [
         { platform: 'Netflix', planKey: '1_perfil', units: 1 },
         { platform: 'Prime Video', planKey: '1_perfil', units: 1 }

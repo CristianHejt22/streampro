@@ -2355,6 +2355,12 @@ const detectedGamingBadgeKey = computed(() => {
   return isSec ? 'ps5_secundaria' : 'ps5_primaria'
 })
 
+const calculatedDiscountPercent = computed(() => {
+  const reg = Number(reelRegularPrice.value || 0)
+  const promo = Number(reelPromoPrice.value || 0)
+  return reg > promo && promo > 0 ? Math.round(((reg - promo) / reg) * 100) : 0
+})
+
 const suggestedImpactBadges = computed(() => {
   const pct = calculatedDiscountPercent.value
   const list = []
@@ -5295,9 +5301,10 @@ function renderFrame(timeMs = 0) {
       ctx.restore()
 
       const pCardY = subY + 22
-      drawPriceBox(ctx, 110, pCardY, 860, 190, th, t)
+      const pCardH = (showPromoPill.value && reelPromoCode.value) ? 236 : 190
+      drawPriceBox(ctx, 110, pCardY, 860, pCardH, th, t)
 
-      const bulletsY = pCardY + 190 + 20
+      const bulletsY = pCardY + pCardH + 20
       const bulletsUsedH = showReelBullets.value ? drawAnimatedFlyerBullets(ctx, 130, bulletsY, 820, th, t) : 0
 
       const waY = bulletsY + bulletsUsedH + 20
@@ -6071,6 +6078,9 @@ async function recordVideoReel() {
 
         const cleanTitle = reelHeadline.value.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 20) || 'reel_9x16'
         const fileName = `reel_streamepro_${cleanTitle}_9x16.${ext}`
+        if (mobileSaveVideoUrl.value && mobileSaveVideoUrl.value.startsWith('blob:')) {
+          try { URL.revokeObjectURL(mobileSaveVideoUrl.value) } catch {}
+        }
         const url = URL.createObjectURL(finalBlob)
 
         mobileSaveMediaType.value = 'video'
@@ -6092,7 +6102,10 @@ async function recordVideoReel() {
           toast.add(`🎬 ¡Video Reel listo (${durationSec}s)! Descargando y listo para compartir.`, 'success')
         } else {
           toast.add(`🎬 ¡Video Reel 9:16 generado (${ext.toUpperCase()} · ${durationSec}s)! Listo para TikTok, Reels o Estados.`, 'success')
-          setTimeout(() => URL.revokeObjectURL(url), 60000)
+          setTimeout(() => {
+            if (mobileSaveVideoUrl.value === url) mobileSaveVideoUrl.value = ''
+            try { URL.revokeObjectURL(url) } catch {}
+          }, 60000)
         }
       } catch (err) {
         console.error('Error procesando archivo de video:', err)
@@ -6472,7 +6485,15 @@ function initFromProps() {
       defaultProductCoverUrl.value = coverUrl
       loadArtwork(coverUrl)
       if (adminStore.processedGamingProducts?.length) {
+        const preservedHeadline = p.title ? String(p.title).toUpperCase().slice(0, 34) : null
+        const preservedPromo = p.price ? Number(p.price) : null
+        const preservedRegular = p.originalPrice ? Number(p.originalPrice) : null
+        const preservedBadge = p.badge || null
         applyGamingProduct(targetGame || p)
+        if (preservedHeadline) reelHeadline.value = preservedHeadline
+        if (preservedPromo) reelPromoPrice.value = preservedPromo
+        if (preservedRegular) reelRegularPrice.value = preservedRegular
+        if (preservedBadge) reelBadgeText.value = preservedBadge
       }
     } else if (p.services || (p.promoPrice && p.packages)) {
       selectedMode.value = 'combo'
@@ -6491,8 +6512,10 @@ function initFromProps() {
         reelArtworkUrl.value = p.image
         defaultProductCoverUrl.value = p.image
         loadArtwork(p.image)
-      } else {
+      } else if (pickedComboId.value) {
         onComboChange()
+      } else {
+        loadArtwork(defaultProductCoverUrl.value || '/flyers/combo-promo-story.jpg')
       }
     } else if (p.prizeTitle || p.ticketsCount !== undefined) {
       selectedMode.value = 'giveaway'

@@ -96,10 +96,10 @@ onMounted(async () => {
   // Asegurar que los datos de revendedores y catálogo estén sincronizados
   if (!adminStore.resellers || adminStore.resellers.length === 0) {
     try {
-      await adminStore.fetchResellersFromFirebase?.()
+      await adminStore.initStoreSettingsSync?.()
     } catch (e) {}
   }
-  if (!adminStore.gamingCatalogLoaded) {
+  if (!adminStore.isGamingCatalogLoaded) {
     adminStore.loadFullGamingCatalog?.().catch(() => {})
   }
   if (!adminStore.physicalProducts || adminStore.physicalProducts.length === 0) {
@@ -278,60 +278,36 @@ const buyGamingWhatsApp = (game) => {
 // Agregar al Carrito Local
 const addStreamingToCart = (prod) => {
   const plans = getStreamingPlans(prod)
-  const plan = plans[selectedPlanKey.value] || Object.values(plans)[0]
-  cartStore.addItem({
-    id: `${prod.id}_${selectedPlanKey.value}_${Date.now()}`,
-    productId: prod.id,
-    name: `${prod.name} (${plan.label})`,
-    platform: prod.platform,
-    price: Number(plan.clientPrice || 0),
-    type: 'streaming',
-    planKey: selectedPlanKey.value,
-    planLabel: plan.label,
-    resellerId: reseller.value?.id || 'DIRECT',
-    image: prod.image || ''
-  })
+  const planKey = selectedPlanKey.value || Object.keys(plans)[0] || '1_perfil'
+  const plan = plans[planKey] || Object.values(plans)[0]
+  if (!plan) return
+  cartStore.addItem(
+    {
+      id: prod.id,
+      name: prod.name,
+      platform: prod.platform,
+      category: prod.category || 'Streaming'
+    },
+    planKey,
+    plan
+  )
   toast.add(`✓ ${prod.name} añadido a tu pedido`, 'success')
   showPlanModal.value = false
 }
 
 const addGameToCart = (game) => {
   const mode = getGameLicenseMode(game.id)
-  const price = getGamePrice(game)
-  cartStore.addItem({
-    id: `${game.id}_${mode}_${Date.now()}`,
-    productId: game.id,
-    name: `${game.title} (${game.platform} - ${mode === 'primary' ? 'Primaria' : 'Secundaria'})`,
-    platform: game.platform,
-    price: Number(price),
-    type: 'gaming',
-    licenseType: mode,
-    resellerId: reseller.value?.id || 'DIRECT',
-    image: game.image || ''
-  })
+  cartStore.addGamingItem(game, mode, 1, game.platform || 'PS5')
   toast.add(`✓ ${game.title} añadido al pedido`, 'success')
 }
 
 const addPhysicalToCart = (item) => {
-  const priceNum = typeof item.price === 'number'
-    ? item.price
-    : parseInt(String(item.price || '0').replace(/\D/g, ''), 10) || 0
-  cartStore.addItem({
-    id: `phys_${item.id}_${Date.now()}`,
-    productId: item.id,
-    name: item.name,
-    platform: item.category || 'Tecnología & Bazar',
-    price: Number(priceNum),
-    type: 'physical',
-    itemType: 'physical',
-    resellerId: reseller.value?.id || 'DIRECT',
-    image: item.image || ''
-  })
+  cartStore.addPhysicalItem(item, 1)
   toast.add(`✓ ${item.name} añadido a tu pedido`, 'success')
 }
 
 // Finalizar pedido del carrito enviando a WhatsApp del distribuidor
-const submitCartOrder = () => {
+const submitCartOrder = async () => {
   if (cartStore.items.length === 0) {
     toast.add('Tu carrito está vacío', 'info')
     return
@@ -343,22 +319,40 @@ const submitCartOrder = () => {
   
   text += `🛒 *DETALLE DEL PEDIDO:*\n`
   cartStore.items.forEach((item, idx) => {
-    text += `${idx + 1}. ${item.name} — $${Number(item.price).toLocaleString()} ARS\n`
+    const linePrice = Number(item.clientPrice ?? item.price ?? 0) * Math.max(1, Number(item.quantity || 1))
+    text += `${idx + 1}. ${item.name} — $${linePrice.toLocaleString('es-AR')} ARS\n`
   })
-  text += `\n💰 *TOTAL A PAGAR:* $${cartStore.total.toLocaleString()} ARS\n`
+  text += `\n💰 *TOTAL A PAGAR:* $${cartStore.total.toLocaleString('es-AR')} ARS\n`
   text += `\nPor favor pásame los datos de CBU/Alias para realizar la transferencia bancaria. ¡Muchas gracias!`
 
-  // Registrar orden en la tienda
+  // Registrar orden en la tienda sin usar métodos inexistentes
   try {
-    adminStore.createOrder({
-      customerName: customerName.value || 'Cliente Web Tienda',
-      customerPhone: customerPhone.value || '',
-      resellerId: reseller.value?.id || 'DIRECT',
-      resellerName: reseller.value?.name || storeTitle,
-      total: cartStore.total,
-      items: [...cartStore.items],
-      status: 'Waiting Provider'
-    })
+    const digitalOnly = cartStore.items.filter(i => i.itemType !== 'physical')
+    const physicalOnly = cartStore.items.filter(i => i.itemType === 'physical')
+    for (const dItem of digitalOnly) {
+      await adminStore.createStreamingOrder({
+        customerName: customerName.value || 'Cliente Web Tienda',
+        customerPhone: customerPhone.value || '',
+        platform: dItem.platform || dItem.title || dItem.name,
+        planKey: dItem.planKey || 'shop_item',
+        planLabel: dItem.planLabel || 'Oficial',
+        providerCost: Number(dItem.providerCost || 0),
+        resellerProfit: Number(dItem.resellerProfit || 0),
+        clientPrice: Number(dItem.clientPrice ?? dItem.price ?? 0) * Math.max(1, Number(dItem.quantity || 1)),
+        resellerId: reseller.value?.id || 'DIRECT',
+        resellerName: reseller.value?.name || storeTitle,
+        paymentMethod: 'transfer'
+      })
+    }
+    if (physicalOnly.length > 0) {
+      await adminStore.createPhysicalOrder({
+        customerName: customerName.value || 'Cliente Web Tienda',
+        customerPhone: customerPhone.value || '',
+        resellerId: reseller.value?.id || 'DIRECT',
+        items: physicalOnly,
+        paymentMethod: 'transfer'
+      })
+    }
   } catch (e) {}
 
   window.open(getDistributorWhatsAppUrl(text), '_blank')
@@ -998,12 +992,12 @@ const shareShopLink = () => {
 
           <div v-else class="space-y-3">
             <div class="space-y-2 max-h-56 overflow-y-auto pr-1">
-              <div v-for="(item, iIdx) in cartStore.items" :key="item.id" class="p-3 bg-slate-950 rounded-xl border border-slate-800 flex items-center justify-between text-xs">
+              <div v-for="(item, iIdx) in cartStore.items" :key="item.cartItemKey || `${item.id}_${iIdx}`" class="p-3 bg-slate-950 rounded-xl border border-slate-800 flex items-center justify-between text-xs">
                 <div>
                   <div class="font-bold text-white">{{ item.name }}</div>
-                  <div class="text-[10px] text-slate-400">${{ Number(item.price).toLocaleString() }} ARS</div>
+                  <div class="text-[10px] text-slate-400">${{ Number(item.clientPrice ?? item.price ?? 0).toLocaleString() }} ARS</div>
                 </div>
-                <button @click="cartStore.removeItem(item.id)" class="text-rose-400 hover:text-rose-300 font-bold px-2 py-1 cursor-pointer">✕</button>
+                <button @click="cartStore.removeItem(iIdx)" class="text-rose-400 hover:text-rose-300 font-bold px-2 py-1 cursor-pointer">✕</button>
               </div>
             </div>
 

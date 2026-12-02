@@ -1964,7 +1964,18 @@ const handleSaveProviderTxtOnly = async () => {
   }
 }
 
-const loadSavedTxtEntryIntoEditor = (entry) => {
+const handleSaveTxtAndAnalyze = async () => {
+  if (!rawGamingListText.value.trim()) {
+    toast.add('Pega o carga un archivo .txt antes de analizar', 'warning')
+    return
+  }
+  if (bulkProviderConfig.value.name.trim()) {
+    await handleSaveProviderTxtOnly()
+  }
+  analyzeGamingList()
+}
+
+const loadSavedTxtEntryIntoEditor = (entry, autoAnalyze = false) => {
   if (!entry) return
   selectSavedProviderForTxt(entry.providerKey)
   bulkProviderConfig.value.txtListId = entry.id
@@ -1974,6 +1985,9 @@ const loadSavedTxtEntryIntoEditor = (entry) => {
   rawGamingListText.value = entry.rawText || ''
   bulkLoaderStep.value = 'input'
   toast.add(`📋 Lista "${entry.listTitle}" cargada en el editor (${entry.lineCount} líneas).`, 'info')
+  if (autoAnalyze) {
+    analyzeGamingList()
+  }
 }
 
 const downloadSavedTxtEntry = (entry) => {
@@ -2385,7 +2399,7 @@ const filteredGamingForAdmin = computed(() => {
       if (!isSingle) return false
     }
 
-    return matchesCat && matchesSubcat && matchesPlatform && matchesQ
+    return matchesSubcat && matchesPlatform && matchesQ
   })
 
   // Ordenamiento por Diferencia / Precio / Costo / Margen
@@ -3945,6 +3959,7 @@ const testMercadoPagoConnection = async () => {
   try {
     const res = await fetch('/api/create-preference', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         customAccessToken: token,
@@ -4650,11 +4665,14 @@ const filteredApplications = computed(() => {
   return apps.filter(a => a.status === applicationFilter.value)
 })
 
-const handleApproveApplication = (app) => {
-  const res = adminStore.approveResellerApplication(app.id)
+const handleApproveApplication = async (app) => {
+  const res = await adminStore.approveResellerApplication(app.id)
   if (res.success) {
     approvedCredentialsData.value = {
-      reseller: res.reseller,
+      reseller: {
+        ...res.reseller,
+        password: res.temporaryPlainPassword || res.reseller?.temporaryPlainPassword || res.reseller?.password || ''
+      },
       application: res.application,
       message: res.credentialsMessage
     }
@@ -5671,8 +5689,8 @@ const packageCalculation = computed(() => {
 
 // Auto sugerir precio promo cuando cambia la lista de servicios seleccionados
 watch(() => newPackageForm.value.selectedServices, () => {
-  if (packageCalculation.value.totalRegular > 0 && (!newPackageForm.value.promoPrice || newPackageForm.value.promoPrice === 0)) {
-    const pct = Number(newPackageForm.value.discountPercent || 25)
+  if (packageCalculation.value.totalRegular > 0) {
+    const pct = Number(newPackageForm.value.discountPercent ?? 25)
     newPackageForm.value.promoPrice = Math.round((packageCalculation.value.totalRegular * (1 - pct / 100)) / 50) * 50
   }
 }, { deep: true, immediate: true })
@@ -5849,7 +5867,21 @@ const addGameTitleToPackageForm = (game, licenseType = 'primary', target = 'new'
     }
     toast.add(`🎮 "${game.title}" (${isPrimary ? 'Primaria' : 'Secundaria'}) agregado al combo`, 'success')
   } else {
-    newPackageForm.value.selectedServices.push(item)
+    const isUntouchedStreamingPlaceholder =
+      newPackageForm.value.category === 'streaming' &&
+      !newPackageForm.value.title.trim() &&
+      Array.isArray(newPackageForm.value.selectedServices) &&
+      newPackageForm.value.selectedServices.length === 2 &&
+      newPackageForm.value.selectedServices[0]?.platform === 'Netflix' &&
+      newPackageForm.value.selectedServices[0]?.planKey === '1_perfil' &&
+      newPackageForm.value.selectedServices[1]?.platform === 'Prime Video' &&
+      newPackageForm.value.selectedServices[1]?.planKey === '1_perfil'
+
+    if (isUntouchedStreamingPlaceholder) {
+      newPackageForm.value.selectedServices = [item]
+    } else {
+      newPackageForm.value.selectedServices.push(item)
+    }
     if (newPackageForm.value.category === 'streaming') {
       newPackageForm.value.category = 'gaming'
     }
@@ -5939,6 +5971,10 @@ const submitCreatePackage = () => {
       badge: '🔥 25% OFF',
       durationDays: '30',
       devices: '1',
+      discountPercent: 25,
+      providerCost: 0,
+      platformProfit: 0,
+      resellerCost: 0,
       image: '/flyers/combos/combo-default.jpg',
       selectedServices: [
         { platform: 'Netflix', planKey: '1_perfil', units: 1 },
@@ -9057,7 +9093,7 @@ const deletePackageItem = (pkgId) => {
                 >
               </div>
               <div class="text-[11px] text-emerald-400 font-bold mt-1">
-                Descuento automático: {{ adminStore.calculateGiftCardDiscount(adminGiftCardForm.amount).discountPercent }}% OFF (Costo: ${{ adminStore.calculateGiftCardDiscount(adminGiftCardForm.amount).discountedPrice.toLocaleString('es-AR') }} ARS)
+                Descuento automático: {{ adminStore.calculateGiftCardDiscount(adminGiftCardForm.amount).discountPercent }}% OFF (Costo: ${{ Number(adminStore.calculateGiftCardDiscount(adminGiftCardForm.amount).priceToPay || 0).toLocaleString('es-AR') }} ARS)
               </div>
             </div>
 
@@ -11643,14 +11679,9 @@ const deletePackageItem = (pkgId) => {
           <div>
             <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Plataforma</label>
             <select v-model="newStock.platform" class="w-full bg-slate-900 border border-slate-800 focus:border-brand-accent rounded-xl p-3 text-white font-semibold outline-none text-sm">
-              <option>Netflix</option>
-              <option>Netflix Perfil Extra</option>
-              <option>Max</option>
-              <option>Spotify</option>
-              <option>Disney+</option>
-              <option>IPTV</option>
-              <option>Prime Video</option>
-              <option>YouTube Premium</option>
+              <option v-for="(_, platKey) in adminStore.pricingCatalog" :key="'new-plat-' + platKey" :value="platKey">
+                {{ platKey }}
+              </option>
             </select>
           </div>
           <div>
@@ -11889,8 +11920,8 @@ const deletePackageItem = (pkgId) => {
                     ]"
                     :title="`Perfil: ${p.name || ('P' + (pIdx + 1))} | PIN: ${p.pin || 'Sin PIN'} | ${p.isAssigned ? ('Asignado a ' + (p.assignedTo || 'Cliente')) : 'Libre'}`"
                   >
-                    <span>${p.name || ('P' + (pIdx + 1))}:</span>
-                    <span class="text-amber-300 font-bold font-mono">PIN ${p.pin || '—'}</span>
+                    <span>{{ p.name || ('P' + (pIdx + 1)) }}:</span>
+                    <span class="text-amber-300 font-bold font-mono">PIN {{ p.pin || '—' }}</span>
                   </span>
                 </div>
               </td>
@@ -13333,7 +13364,7 @@ const deletePackageItem = (pkgId) => {
                 </button>
                 <button
                   type="button"
-                  @click="deleteSavedTxtEntry(entry.id)"
+                  @click="deleteSavedTxtEntry(entry)"
                   class="px-2 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 text-rose-300 border border-rose-500/30 text-[10px] font-bold transition cursor-pointer"
                   title="Eliminar lista guardada"
                 >
@@ -13362,7 +13393,7 @@ const deletePackageItem = (pkgId) => {
             <div class="space-y-1">
               <label class="text-[11px] font-bold text-indigo-300">Cargar Proveedor Guardado:</label>
               <select
-                v-model="bulkProviderConfig.siteKey"
+                v-model="bulkProviderConfig.providerKey"
                 @change="selectSavedProviderForTxt($event.target.value)"
                 class="w-full bg-slate-900 border border-indigo-500/40 rounded-xl p-2.5 text-white text-xs font-bold outline-none focus:border-indigo-400"
               >
@@ -13597,7 +13628,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
               </button>
               <button
                 type="button"
-                @click="analyzeGamingList"
+                @click="handleSaveTxtAndAnalyze"
                 :disabled="isAnalyzingBulkList || !rawGamingListText.trim()"
                 class="sm:col-span-2 py-3.5 px-4 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 disabled:opacity-40 text-white font-black text-sm transition shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -16390,14 +16421,9 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
             <div>
               <label class="block text-xs font-bold text-slate-400 uppercase mb-1">Plataforma</label>
               <select v-model="editingInvItem.platform" class="w-full bg-slate-950 border border-slate-800 focus:border-brand-accent rounded-xl p-3 text-white font-semibold outline-none text-sm">
-                <option>Netflix</option>
-                <option>Netflix Perfil Extra</option>
-                <option>Max</option>
-                <option>Spotify</option>
-                <option>Disney+</option>
-                <option>IPTV</option>
-                <option>Prime Video</option>
-                <option>YouTube Premium</option>
+                <option v-for="(_, platKey) in adminStore.pricingCatalog" :key="'edit-plat-' + platKey" :value="platKey">
+                  {{ platKey }}
+                </option>
               </select>
             </div>
 
@@ -16823,6 +16849,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
         <div>
           <label class="block font-bold uppercase text-slate-400 mb-1">Revendedor Destino</label>
           <select v-model="incidentForm.resellerId" class="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-white font-semibold outline-none">
+            <option value="ALL">Todos los Revendedores</option>
             <option v-for="res in adminStore.resellers" :key="res.id" :value="res.id">
               [{{ res.id }}] {{ res.name }}
             </option>
@@ -17886,7 +17913,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
           </div>
           <div class="flex justify-between items-center border-b border-slate-800 pb-2">
             <span class="text-slate-500 font-sans">Contraseña Temporal:</span>
-            <span class="text-emerald-400 font-bold bg-slate-900 px-2 py-0.5 rounded border border-slate-800">{{ approvedCredentialsData.reseller.password }}</span>
+            <span class="text-emerald-400 font-bold bg-slate-900 px-2 py-0.5 rounded border border-slate-800">{{ approvedCredentialsData.reseller.temporaryPlainPassword || approvedCredentialsData.reseller.password || '(Rotada en sistema)' }}</span>
           </div>
           <div class="flex justify-between items-center border-b border-slate-800 pb-2">
             <span class="text-slate-500 font-sans">WhatsApp Registrado:</span>
@@ -19136,6 +19163,125 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
           </button>
           <button type="button" @click="saveGamingOfferModal" class="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 font-black text-xs shadow-lg cursor-pointer">
             💾 Guardar Oferta
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: REGISTRAR NUEVO USUARIO EN DIRECTORIO -->
+    <div v-if="showAddUserModal" class="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5 pt-16 sm:pt-6 pb-6 overflow-y-auto overscroll-contain bg-black/85 backdrop-blur-md" @click="showAddUserModal = false">
+      <div class="bg-slate-900 border border-slate-700 w-full max-w-md rounded-2xl p-6 shadow-2xl space-y-4 text-xs" @click.stop>
+        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div>
+            <h3 class="text-base font-black text-white">👤 Registrar Nuevo Usuario</h3>
+            <p class="text-[11px] text-slate-400">Cliente o Revendedor en la Bóveda v3</p>
+          </div>
+          <button type="button" @click="showAddUserModal = false" class="text-slate-400 hover:text-white text-lg font-bold px-2 cursor-pointer">✕</button>
+        </div>
+
+        <form @submit.prevent="handleAddUser" class="space-y-3">
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Nombre Completo *</label>
+            <input v-model="newUser.name" type="text" required placeholder="Ej: Juan Pérez" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-sky-400">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">WhatsApp / Teléfono *</label>
+            <input v-model="newUser.phone" type="tel" required placeholder="+54 9 11 ..." class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-sky-400">
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Rol</label>
+              <select v-model="newUser.role" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-sky-400">
+                <option value="client">Cliente</option>
+                <option value="reseller">Revendedor</option>
+                <option value="provider">Proveedor</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">PIN Bóveda (4 dígitos)</label>
+              <input v-model="newUser.pin" type="text" maxlength="6" placeholder="1234" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-sky-400">
+            </div>
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Email (Opcional)</label>
+            <input v-model="newUser.email" type="email" placeholder="cliente@correo.com" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-sky-400">
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Dirección (Opcional)</label>
+            <input v-model="newUser.address" type="text" placeholder="Calle, altura, localidad" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-sky-400">
+          </div>
+          <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <button type="button" @click="showAddUserModal = false" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer">Cancelar</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black cursor-pointer">Guardar Usuario</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- MODAL: BÓVEDA Y ACCESOS DEL USUARIO -->
+    <div v-if="showUserVaultModal && selectedUserForVault" class="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5 pt-16 sm:pt-6 pb-6 overflow-y-auto overscroll-contain bg-black/85 backdrop-blur-md" @click="showUserVaultModal = false">
+      <div class="bg-slate-900 border border-sky-500/40 w-full max-w-xl rounded-2xl p-6 shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto overscroll-contain custom-scrollbar" @click.stop>
+        <div class="flex items-start justify-between border-b border-slate-800 pb-3">
+          <div>
+            <span class="text-[10px] font-black uppercase tracking-wider text-sky-400">Bóveda de Usuario</span>
+            <h3 class="text-lg font-black text-white">{{ selectedUserForVault.name || 'Usuario' }}</h3>
+            <p class="text-[11px] text-slate-400 font-mono">
+              {{ selectedUserForVault.clientNumber || selectedUserForVault.id }} · {{ selectedUserForVault.phone || 'Sin teléfono' }}
+            </p>
+          </div>
+          <button type="button" @click="showUserVaultModal = false" class="text-slate-400 hover:text-white text-lg font-bold px-2 cursor-pointer">✕</button>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-slate-950 p-3.5 rounded-xl border border-slate-800">
+          <div>
+            <span class="text-[10px] text-slate-500 block">Rol</span>
+            <strong class="text-white uppercase">{{ selectedUserForVault.role || 'client' }}</strong>
+          </div>
+          <div>
+            <span class="text-[10px] text-slate-500 block">PIN Bóveda</span>
+            <strong class="text-amber-300 font-mono">{{ selectedUserForVault.pin || 'Sin PIN' }}</strong>
+          </div>
+          <div class="col-span-2 sm:col-span-1">
+            <span class="text-[10px] text-slate-500 block">Email</span>
+            <strong class="text-slate-200 truncate block">{{ selectedUserForVault.email || '—' }}</strong>
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <strong class="text-slate-300 uppercase text-[11px]">Historial de Pedidos Asociados</strong>
+            <span class="text-[10px] text-slate-500 font-mono">
+              {{ [...(adminStore.orders || []), ...(adminStore.physicalOrders || [])].filter(o => (selectedUserForVault.clientNumber && o.customerNumber === selectedUserForVault.clientNumber) || (selectedUserForVault.phone && o.customerPhone && o.customerPhone.replace(/\D/g, '') === selectedUserForVault.phone.replace(/\D/g, ''))).length }} pedido(s)
+            </span>
+          </div>
+          <div class="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+            <div
+              v-for="ord in [...(adminStore.orders || []), ...(adminStore.physicalOrders || [])].filter(o => (selectedUserForVault.clientNumber && o.customerNumber === selectedUserForVault.clientNumber) || (selectedUserForVault.phone && o.customerPhone && o.customerPhone.replace(/\D/g, '') === selectedUserForVault.phone.replace(/\D/g, ''))).slice(0, 20)"
+              :key="ord.id"
+              class="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2"
+            >
+              <div class="min-w-0">
+                <div class="font-bold text-white truncate">{{ ord.platform || ord.itemsSummary || 'Pedido' }}</div>
+                <div class="text-[10px] text-slate-400 font-mono">{{ ord.id }} · {{ ord.status }}</div>
+              </div>
+              <strong class="text-emerald-400 font-mono shrink-0">${{ Number(ord.clientPrice || ord.total || 0).toLocaleString('es-AR') }}</strong>
+            </div>
+            <div
+              v-if="![...(adminStore.orders || []), ...(adminStore.physicalOrders || [])].some(o => (selectedUserForVault.clientNumber && o.customerNumber === selectedUserForVault.clientNumber) || (selectedUserForVault.phone && o.customerPhone && o.customerPhone.replace(/\D/g, '') === selectedUserForVault.phone.replace(/\D/g, '')))"
+              class="text-center py-6 text-slate-500 bg-slate-950/60 rounded-xl border border-slate-800"
+            >
+              No hay pedidos registrados para este perfil aún.
+            </div>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
+          <button
+            type="button"
+            @click="showUserVaultModal = false"
+            class="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer"
+          >
+            Cerrar Bóveda
           </button>
         </div>
       </div>
