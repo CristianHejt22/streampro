@@ -3895,9 +3895,7 @@ const submitOrder = async () => {
               fileType: receiptMeta.fileType,
               fileSize: receiptMeta.fileSize,
               dataUrl: receiptMeta.dataUrl
-            } : null,
-            telegramToken: adminStore.telegramConfig?.botToken || '9120060693:AAFynj7rM0cfElf1PMZ0fox9fZxj3wLqA30',
-            telegramChatId: adminStore.telegramConfig?.chatId || '7994226676'
+            } : null
           })
         })
       } catch (tgErr) {
@@ -3938,9 +3936,7 @@ const submitOrder = async () => {
           fileType: receiptMeta.fileType,
           fileSize: receiptMeta.fileSize,
           dataUrl: receiptMeta.dataUrl
-        } : null,
-        telegramToken: adminStore.telegramConfig?.botToken || '9120060693:AAFynj7rM0cfElf1PMZ0fox9fZxj3wLqA30',
-        telegramChatId: adminStore.telegramConfig?.chatId || '7994226676'
+        } : null
       })
     })
   } catch (err) {

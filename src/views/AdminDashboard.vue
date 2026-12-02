@@ -3,7 +3,17 @@ import { ref, computed, watch, onMounted, nextTick, defineAsyncComponent } from 
 import { useRouter } from 'vue-router'
 import { useAdminStore, useResellerStore, isPackageOrder, isGamingOrder } from '../store/admin'
 import { useToastStore } from '../store/toast'
-import { loadDb, DB_KEYS, generateSecurePassword, exportDatabaseBackup, importDatabaseBackup } from '../services/db'
+import {
+  loadDb,
+  DB_KEYS,
+  generateSecurePassword,
+  exportDatabaseBackup,
+  importDatabaseBackup,
+  exportEncryptedVaultBackup,
+  importEncryptedVaultBackup,
+  getVaultSecurityStatus,
+  flushVaultWrites
+} from '../services/db'
 import { getDatabaseHealthStatus, applyPristineDatabase } from '../services/cleanDatabaseSeed'
 import { testFirebaseConnection } from '../services/firebase'
 import { parseGamingTextList, matchGamingListWithCatalog, smartSearchGamingMatch, resolveOfficialGameImage } from '../services/gamingListParser'
@@ -429,7 +439,7 @@ const openAddResellerModal = () => {
     name: '',
     storeName: '',
     username: '',
-    password: generateSecurePassword(10),
+    password: generateSecurePassword(14),
     contactNumber: '+54 9 11 ',
     cbuAlias: '',
     bankName: 'Mercado Pago / Banco',
@@ -441,17 +451,17 @@ const openAddResellerModal = () => {
   showAddResellerModal.value = true
 }
 
-const handleAddReseller = () => {
+const handleAddReseller = async () => {
   if (newResellerForm.value.name.trim()) {
     if (!newResellerForm.value.username.trim()) {
       newResellerForm.value.username = newResellerForm.value.name.toLowerCase().replace(/[^a-z0-9]/g, '') || `distribuidor${adminStore.resellers.length + 1}`
     }
     if (!newResellerForm.value.password.trim()) {
-      newResellerForm.value.password = generateSecurePassword(10)
+      newResellerForm.value.password = generateSecurePassword(14)
     }
 
-    const created = adminStore.addReseller({ ...newResellerForm.value })
-    toast.add(`Distribuidor [${created.name}] registrado con credenciales verídicas`, 'success')
+    const created = await adminStore.addReseller({ ...newResellerForm.value })
+    toast.add(`Distribuidor [${created.name}] creado con hash criptográfico PBKDF2`, 'success')
     showAddResellerModal.value = false
   } else {
     toast.add('El nombre o razón social del revendedor es obligatorio', 'error')
@@ -460,12 +470,13 @@ const handleAddReseller = () => {
 
 const copyResellerCredentials = (reseller) => {
   const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'https://streamepro.me'
+  const passLine = reseller.temporaryPlainPassword || reseller.password || '(Clave cifrada PBKDF2 - usa "Acceso & Clave" para asignar nueva clave)'
   const text = `👋 *STREAMEPRO - CREDENCIALES OFICIALES DE DISTRIBUIDOR*\n\n` +
     `¡Hola ${reseller.name}!\nTu cuenta de revendedor mayorista ha sido activada en el sistema:\n\n` +
     `🏪 *Tienda:* ${reseller.storeName || reseller.name}\n` +
     `🔑 *Código:* ${reseller.id}\n` +
     `👤 *Usuario:* ${reseller.username}\n` +
-    `🔒 *Contraseña:* ${reseller.password}\n` +
+    `🔒 *Contraseña:* ${passLine}\n` +
     `💼 *Billetera Inicial:* $${(reseller.balance || 0).toLocaleString()} ARS\n\n` +
     `🌐 *Acceso al Portal:* ${origin}/distribuidor\n` +
     `🔗 *Tu Enlace de Tienda Oficial:* ${origin}/?ref=${reseller.id}\n\n` +
@@ -3380,36 +3391,46 @@ const openResellerAuthModal = (reseller) => {
   selectedResellerForAuth.value = reseller
   resellerAuthForm.value = {
     username: reseller.username || '',
-    password: reseller.password || '',
+    password: '',
     isActive: reseller.isActive !== false
   }
   showResellerAuthModal.value = true
 }
 
-const saveResellerAuth = () => {
-  if (!resellerAuthForm.value.username.trim() || !resellerAuthForm.value.password.trim()) {
-    toast.add('El usuario y la contraseña son obligatorios', 'error')
+const saveResellerAuth = async () => {
+  if (!resellerAuthForm.value.username.trim()) {
+    toast.add('El usuario es obligatorio', 'error')
     return
   }
-  const updated = adminStore.updateResellerAuth(selectedResellerForAuth.value.id, {
+  const hasExistingCred = Boolean(selectedResellerForAuth.value?.passwordHash || selectedResellerForAuth.value?.password)
+  if (!resellerAuthForm.value.password.trim() && !hasExistingCred) {
+    toast.add('Ingresa o genera una contraseña segura de al menos 8 caracteres', 'error')
+    return
+  }
+  const updated = await adminStore.updateResellerAuth(selectedResellerForAuth.value.id, {
     username: resellerAuthForm.value.username.trim(),
     password: resellerAuthForm.value.password.trim(),
     isActive: resellerAuthForm.value.isActive
   })
   if (updated.success) {
-    toast.add(`Credenciales y estado de ${selectedResellerForAuth.value.name} guardados con éxito`, 'success')
+    toast.add(`Credenciales cifradas de ${selectedResellerForAuth.value.name} guardadas con éxito`, 'success')
     showResellerAuthModal.value = false
   } else {
     toast.add(updated.error || 'Error al guardar credenciales', 'error')
   }
 }
 
-const saveResellerAuthAndOpenCrm = () => {
-  if (!resellerAuthForm.value.username.trim() || !resellerAuthForm.value.password.trim()) {
-    toast.add('El usuario y la contraseña son obligatorios', 'error')
+const saveResellerAuthAndOpenCrm = async () => {
+  if (!resellerAuthForm.value.username.trim()) {
+    toast.add('El usuario es obligatorio', 'error')
     return
   }
-  const updated = adminStore.updateResellerAuth(selectedResellerForAuth.value.id, {
+  const hasExistingCred = Boolean(selectedResellerForAuth.value?.passwordHash || selectedResellerForAuth.value?.password)
+  if (!resellerAuthForm.value.password.trim() && !hasExistingCred) {
+    toast.add('Ingresa o genera una contraseña segura antes de acceder', 'error')
+    return
+  }
+  const updated = await adminStore.updateResellerAuth(selectedResellerForAuth.value.id, {
     username: resellerAuthForm.value.username.trim(),
     password: resellerAuthForm.value.password.trim(),
     isActive: resellerAuthForm.value.isActive
@@ -3669,26 +3690,31 @@ const saveTelegramSettings = () => {
 }
 
 const testTelegramBot = async () => {
-  if (!telegramForm.value.botToken || !telegramForm.value.chatId) {
-    toast.add('Ingresa el Bot Token y Chat ID antes de probar', 'error')
+  const useServerEnv = Boolean(adminStore.serverAuthStatus?.telegramServerConfigured)
+  if ((!telegramForm.value.botToken || !telegramForm.value.chatId) && !useServerEnv) {
+    toast.add('Ingresa el Bot Token y Chat ID (o configúralos en Vercel Env) antes de probar', 'error')
     return
   }
   isTestingTelegram.value = true
   try {
     const res = await fetch('/api/notify-order', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(adminStore.adminSessionToken ? { Authorization: `Bearer ${adminStore.adminSessionToken}` } : {})
+      },
       body: JSON.stringify({
         test: true,
-        telegramToken: telegramForm.value.botToken,
-        telegramChatId: telegramForm.value.chatId
+        ...(telegramForm.value.botToken ? { telegramToken: telegramForm.value.botToken } : {}),
+        ...(telegramForm.value.chatId ? { telegramChatId: telegramForm.value.chatId } : {})
       })
     })
     const data = await res.json()
-    if (data.success) {
+    if (res.ok && data.success) {
       toast.add('¡Mensaje de prueba enviado con éxito a Telegram! Revisa tu teléfono.', 'success')
     } else {
-      toast.add(`Error de Telegram: ${data.result?.description || data.message || 'No se pudo enviar'}`, 'error')
+      toast.add(`Error de Telegram: ${data.error || data.result?.description || data.message || 'No se pudo enviar'}`, 'error')
     }
   } catch (e) {
     toast.add('Error al conectar con la API de notificaciones: ' + e.message, 'error')
@@ -4222,15 +4248,36 @@ const handleBackupFile = (event) => {
   const reader = new FileReader()
   reader.onload = async (e) => {
     try {
-      const ok = importDatabaseBackup(e.target.result)
+      const content = e.target.result
+      let parsed = null
+      try {
+        parsed = JSON.parse(content)
+      } catch {
+        parsed = null
+      }
+
+      if (parsed && parsed.format === 'STREAMEPRO_VAULT_V3_ENCRYPTED') {
+        const passphrase = prompt('🔐 Respaldo Cifrado AES-256-GCM detectado.\n\nIngresa la Frase Secreta con la que cifraste esta Bóveda:')
+        if (!passphrase) return
+        await importEncryptedVaultBackup(content, passphrase)
+        await flushVaultWrites()
+        toast.add('🔓 ¡Bóveda Cifrada restaurada con éxito! Recargando...', 'success')
+        setTimeout(() => window.location.reload(), 900)
+        return
+      }
+
+      const ok = importDatabaseBackup(content)
       if (ok) {
-        toast.add('Backup importado con éxito. Recargando página...', 'success')
-        setTimeout(() => window.location.reload(), 1000)
+        await flushVaultWrites()
+        toast.add('Backup importado y sellado en Bóveda v3 con éxito. Recargando...', 'success')
+        setTimeout(() => window.location.reload(), 900)
       } else {
         toast.add('El archivo de backup no tiene un formato válido', 'error')
       }
     } catch (err) {
-      toast.add('Error al procesar el archivo de backup', 'error')
+      toast.add(err?.message || 'Error al procesar o descifrar el archivo de backup', 'error')
+    } finally {
+      if (event?.target) event.target.value = ''
     }
   }
   reader.readAsText(file)
@@ -4252,6 +4299,49 @@ const downloadBackupFile = () => {
   document.body.removeChild(a)
   URL.revokeObjectURL(url)
   toast.add('Backup descargado exitosamente', 'info')
+}
+
+const isExportingEncryptedVault = ref(false)
+const downloadEncryptedVaultFile = async () => {
+  const passphrase = prompt('🔐 Crear Respaldo Cifrado AES-256-GCM + PBKDF2 (.spro-vault)\n\nElige una Frase Secreta (mínimo 8 caracteres) que usarás para descifrar este respaldo en otro equipo:')
+  if (!passphrase) return
+  if (passphrase.trim().length < 8) {
+    toast.add('La Frase Secreta debe tener al menos 8 caracteres.', 'error')
+    return
+  }
+
+  isExportingEncryptedVault.value = true
+  try {
+    await flushVaultWrites()
+    const encryptedJson = await exportEncryptedVaultBackup(passphrase.trim())
+    const blob = new Blob([encryptedJson], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `streamepro_vault_v3_${new Date().toISOString().split('T')[0]}.spro-vault.json`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    toast.add('🛡️ Respaldo Cifrado AES-256-GCM (.spro-vault) descargado exitosamente.', 'success')
+    refreshSecurityStatus()
+  } catch (err) {
+    toast.add(err?.message || 'Error al cifrar respaldo', 'error')
+  } finally {
+    isExportingEncryptedVault.value = false
+  }
+}
+
+const vaultSecurityStatus = ref(getVaultSecurityStatus())
+const refreshSecurityStatus = () => {
+  vaultSecurityStatus.value = getVaultSecurityStatus()
+}
+
+const handleSecuritySweepAndPurge = async () => {
+  const res = adminStore.runSecuritySweepAndPurgeLegacy()
+  await flushVaultWrites()
+  refreshSecurityStatus()
+  toast.add(`🛡️ Bóveda v3 re-sellada. ${res.purgedCount} clave(s) heredada(s) purgadas.`, 'success')
 }
 
 // Contactar directamente al cliente de una venta oficial por WhatsApp
@@ -4313,6 +4403,15 @@ const contactApplicantWhatsApp = (app) => {
 
 // Control de Sesión y Autenticación de Administrador / Proveedor Mayorista
 const isAdminAuthenticated = ref(false)
+const isAdminLoggingIn = ref(false)
+const isVaultLockoutSetupMode = ref(false)
+const initialMasterForm = ref({
+  username: 'admin',
+  password: '',
+  confirmPassword: '',
+  name: 'Administrador Principal',
+  whatsapp: '+54 9 291 565-8321'
+})
 const adminLoginForm = ref({
   username: '',
   password: ''
@@ -4322,6 +4421,7 @@ const rememberAdminSession = ref(true)
 const adminBiometricsAvailable = ref(false)
 const hasAdminEnrolledBiometrics = ref(false)
 const isAdminBiometricLoading = ref(false)
+const generatedServerHashNotice = ref('')
 
 const isSyncingCloud = ref(false)
 const manualCloudSync = async () => {
@@ -4341,15 +4441,13 @@ const manualCloudSync = async () => {
 }
 
 onMounted(async () => {
-  // Asegurar catálogo de productos físicos, sitios y gaming disponibles
+  // Asegurar catálogos públicos (sin descargar PII/órdenes antes de autenticar)
   adminStore.ensurePhysicalProductsLoaded()
   adminStore.ensureGamingProviderSitesLoaded()
   adminStore.ensureGamingProductsLoaded()
+  adminStore.initStoreSettingsSync().catch(() => {})
 
-  // Sincronización automática de órdenes y postulaciones en la nube
-  adminStore.initCloudSync()
-
-  // Recargar aplicaciones de revendedores desde almacenamiento local
+  // Recargar aplicaciones de revendedores desde Bóveda local
   const freshApps = loadDb(DB_KEYS.RESELLER_APPLICATIONS, null)
   if (Array.isArray(freshApps) && freshApps.length > 0) {
     adminStore.resellerApplications = freshApps
@@ -4358,44 +4456,112 @@ onMounted(async () => {
   adminBiometricsAvailable.value = await isBiometricsAvailable()
   hasAdminEnrolledBiometrics.value = hasBiometricEnrolled('admin')
 
-  // Auto-restaurar sesión recordada de administrador
+  const srvStatus = await adminStore.fetchServerAuthStatus()
+
+  // Auto-restaurar sesión verificada (Cookie HttpOnly del servidor o sesión HMAC-SHA256 en Vault v3)
   if (!isAdminAuthenticated.value) {
-    const saved = getRememberedSession('admin')
-    if (saved && (saved.username || saved.id === 'admin')) {
-      const masterUser = (adminStore.adminAuth?.username || 'admin').toLowerCase()
-      if (saved.username?.toLowerCase() === masterUser || saved.id === 'admin') {
-        isAdminAuthenticated.value = true
-        toast.add(`¡Bienvenido de nuevo, ${adminStore.adminAuth?.name || 'Administrador'}! Sesión restaurada.`, 'success')
+    if (srvStatus?.authenticated) {
+      isAdminAuthenticated.value = true
+      adminStore.initCloudSync()
+      refreshSecurityStatus()
+      toast.add(`¡Sesión verificada en servidor! Bienvenido, ${adminStore.adminAuth?.name || 'Administrador'}.`, 'success')
+    } else {
+      const saved = await getRememberedSession('admin')
+      if (saved && (saved.username || saved.id === 'admin')) {
+        const masterUser = (adminStore.adminAuth?.username || 'admin').toLowerCase()
+        if ((saved.username?.toLowerCase() === masterUser || saved.id === 'admin') && !srvStatus?.serverConfigured) {
+          isAdminAuthenticated.value = true
+          adminStore.initCloudSync()
+          refreshSecurityStatus()
+          toast.add(`¡Bienvenido de nuevo, ${adminStore.adminAuth?.name || 'Administrador'}! Sesión Vault v3 restaurada.`, 'success')
+        }
       }
     }
+  }
+
+  if (!isAdminAuthenticated.value && !srvStatus?.serverConfigured && !adminStore.adminAuth?.passwordHash && !adminStore.adminAuth?.password) {
+    isVaultLockoutSetupMode.value = true
   }
 })
 
 watch(adminTab, (newTab) => {
-  if (newTab === 'resellers') {
+  if (newTab === 'resellers' && isAdminAuthenticated.value) {
     adminStore.syncFromCloud().catch(() => {})
+  }
+  if (newTab === 'database' && isAdminAuthenticated.value) {
+    refreshSecurityStatus()
+    adminStore.fetchServerAuthStatus().catch(() => {})
   }
 })
 
-const handleAdminLogin = () => {
+const handleAdminLogin = async () => {
   adminLoginError.value = ''
-  const u = adminLoginForm.value.username.trim().toLowerCase()
-  const p = adminLoginForm.value.password.trim()
+  const u = adminLoginForm.value.username.trim()
+  const p = adminLoginForm.value.password
 
-  const masterUser = (adminStore.adminAuth?.username || 'admin').toLowerCase()
-  const masterPass = adminStore.adminAuth?.password || 'StreamPro2026*Admin'
+  if (!u || !p) {
+    adminLoginError.value = 'Ingresa tu usuario y contraseña de Administrador.'
+    return
+  }
 
-  if (u === masterUser && p === masterPass) {
-    isAdminAuthenticated.value = true
-    if (rememberAdminSession.value) {
-      saveRememberedSession('admin', { id: 'admin', username: masterUser, name: adminStore.adminAuth?.name || 'Administrador Principal' })
+  isAdminLoggingIn.value = true
+  try {
+    const res = await adminStore.verifyAdminCredentials(u, p)
+    if (res.success) {
+      isAdminAuthenticated.value = true
+      adminStore.initCloudSync()
+      refreshSecurityStatus()
+      if (rememberAdminSession.value) {
+        await saveRememberedSession('admin', {
+          id: 'admin',
+          username: u.toLowerCase(),
+          name: adminStore.adminAuth?.name || 'Administrador Principal'
+        })
+      } else {
+        clearRememberedSession('admin')
+      }
+      toast.add(`¡Bienvenido al Centro Mayorista Proveedor, ${adminStore.adminAuth?.name || 'Administrador'}!`, 'success')
+    } else if (res.requiresInitialSetup) {
+      isVaultLockoutSetupMode.value = true
+      adminLoginError.value = res.error
     } else {
-      clearRememberedSession('admin')
+      adminLoginError.value = res.error || 'Credenciales maestras incorrectas.'
+      toast.add(adminLoginError.value, 'error')
     }
-    toast.add(`¡Bienvenido al Centro Mayorista Proveedor, ${adminStore.adminAuth?.name || 'Administrador'}!`, 'success')
-  } else {
-    adminLoginError.value = 'Credenciales maestras incorrectas. Verifica tu usuario y contraseña de Administrador.'
-    toast.add(adminLoginError.value, 'error')
+  } finally {
+    isAdminLoggingIn.value = false
+  }
+}
+
+const handleInitialMasterSetup = async () => {
+  adminLoginError.value = ''
+  if (initialMasterForm.value.password.length < 10) {
+    adminLoginError.value = 'La Clave Maestra inicial debe tener al menos 10 caracteres.'
+    return
+  }
+  if (initialMasterForm.value.password !== initialMasterForm.value.confirmPassword) {
+    adminLoginError.value = 'Las contraseñas no coinciden.'
+    return
+  }
+  isAdminLoggingIn.value = true
+  try {
+    const res = await adminStore.setupInitialMasterPassword(initialMasterForm.value)
+    if (res.success) {
+      isVaultLockoutSetupMode.value = false
+      isAdminAuthenticated.value = true
+      adminStore.initCloudSync()
+      await saveRememberedSession('admin', {
+        id: 'admin',
+        username: initialMasterForm.value.username.trim().toLowerCase(),
+        name: initialMasterForm.value.name
+      })
+      refreshSecurityStatus()
+      toast.add('🛡️ ¡Bóveda AES-256-GCM inicializada y Clave Maestra cifrada con PBKDF2!', 'success')
+    } else {
+      adminLoginError.value = res.error || 'Error configurando la Clave Maestra'
+    }
+  } finally {
+    isAdminLoggingIn.value = false
   }
 }
 
@@ -4407,8 +4573,10 @@ const handleAdminBiometricLogin = async () => {
     const res = await authenticateWithBiometrics('admin')
     if (res.success) {
       isAdminAuthenticated.value = true
+      adminStore.initCloudSync()
+      refreshSecurityStatus()
       if (rememberAdminSession.value) {
-        saveRememberedSession('admin', { id: 'admin', username: adminStore.adminAuth?.username || 'admin', name: adminStore.adminAuth?.name || 'Administrador Principal' })
+        await saveRememberedSession('admin', { id: 'admin', username: adminStore.adminAuth?.username || 'admin', name: adminStore.adminAuth?.name || 'Administrador Principal' })
       }
       toast.add('🔓 ¡Acceso biométrico verificado! Bienvenido Administrador.', 'success')
     } else {
@@ -4445,12 +4613,13 @@ const handleAdminRemoveBiometrics = () => {
   toast.add('Biometría de Administrador desvinculada de este equipo.', 'info')
 }
 
-const handleAdminLogout = () => {
+const handleAdminLogout = async () => {
   clearRememberedSession('admin')
+  await adminStore.logoutAdminSession()
   isAdminAuthenticated.value = false
   adminLoginForm.value.username = ''
   adminLoginForm.value.password = ''
-  toast.add('Sesión de Administrador cerrada correctamente.', 'info')
+  toast.add('Sesión de Administrador cerrada de forma segura.', 'info')
 }
 
 // GESTIÓN DE VISIBILIDAD DE LA TIENDA PÚBLICA (Mostrar u Ocultar Tienda)
@@ -4483,23 +4652,38 @@ const adminAuthForm = ref({
 })
 
 const openAdminAuthModal = () => {
+  generatedServerHashNotice.value = ''
   adminAuthForm.value = {
     username: adminStore.adminAuth?.username || 'admin',
-    password: adminStore.adminAuth?.password || '',
+    password: '',
     name: adminStore.adminAuth?.name || 'Administrador Principal',
     whatsapp: adminStore.adminAuth?.whatsapp || '+54 9 291 565-8321'
   }
   showAdminAuthModal.value = true
 }
 
-const saveAdminAuth = () => {
-  if (!adminAuthForm.value.username.trim() || !adminAuthForm.value.password.trim()) {
-    toast.add('El usuario y la contraseña no pueden estar vacíos', 'error')
+const saveAdminAuth = async () => {
+  if (!adminAuthForm.value.username.trim()) {
+    toast.add('El usuario maestro no puede estar vacío', 'error')
     return
   }
-  adminStore.updateAdminAuth(adminAuthForm.value)
-  toast.add('Credenciales maestras de Administrador actualizadas con éxito', 'success')
-  showAdminAuthModal.value = false
+  const hasExistingHash = Boolean(adminStore.adminAuth?.passwordHash || adminStore.serverAuthStatus?.serverConfigured)
+  if (!adminAuthForm.value.password.trim() && !hasExistingHash) {
+    toast.add('Ingresa una Contraseña Maestra segura (mínimo 8 caracteres)', 'error')
+    return
+  }
+  const res = await adminStore.updateAdminAuth(adminAuthForm.value)
+  if (!res.success) {
+    toast.add(res.error || 'Error al actualizar credenciales', 'error')
+    return
+  }
+  if (res.serverHashSuggestion && adminStore.serverAuthStatus?.serverConfigured) {
+    generatedServerHashNotice.value = res.serverHashSuggestion
+    toast.add('Clave local cifrada. Copia el nuevo hash para ADMIN_PASSWORD_HASH si usas login servidor Vercel.', 'info')
+  } else {
+    toast.add('Credenciales maestras cifradas PBKDF2 actualizadas con éxito', 'success')
+    showAdminAuthModal.value = false
+  }
 }
 
 // HERRAMIENTAS DE BASE DE DATOS (BACKUP, RESTORE, RESET)
@@ -5512,7 +5696,29 @@ const deletePackageItem = (pkgId) => {
         <span>{{ adminLoginError }}</span>
       </div>
 
-      <form @submit.prevent="handleAdminLogin" class="space-y-4">
+      <!-- Configuración Inicial de Bóveda v3 (Solo cuando no existe hash local ni servidor) -->
+      <form v-if="isVaultLockoutSetupMode" @submit.prevent="handleInitialMasterSetup" class="space-y-4">
+        <div class="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-[11px] text-emerald-200 leading-relaxed">
+          🔐 <strong>Nueva Bóveda Encriptada v3 (AES-256-GCM):</strong> Esta base de datos no usa contraseñas predeterminadas en el código. Define tu Clave Maestra única de Administrador (mín. 10 caracteres).
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1 uppercase tracking-wider">Usuario Maestro</label>
+          <input v-model="initialMasterForm.username" type="text" required class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-400">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1 uppercase tracking-wider">Nueva Clave Maestra (mín. 10 chars)</label>
+          <input v-model="initialMasterForm.password" type="password" minlength="10" required placeholder="••••••••••••" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white font-mono focus:outline-none focus:border-emerald-400">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1 uppercase tracking-wider">Confirmar Clave Maestra</label>
+          <input v-model="initialMasterForm.confirmPassword" type="password" minlength="10" required placeholder="••••••••••••" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white font-mono focus:outline-none focus:border-emerald-400">
+        </div>
+        <button type="submit" :disabled="isAdminLoggingIn" class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-3 rounded-xl transition-all shadow-lg text-sm disabled:opacity-60">
+          {{ isAdminLoggingIn ? 'Sellando Bóveda PBKDF2...' : '🛡️ Sellar Bóveda e Ingresar →' }}
+        </button>
+      </form>
+
+      <form v-else @submit.prevent="handleAdminLogin" class="space-y-4">
         <div>
           <label class="block text-xs font-bold text-slate-300 mb-1.5 uppercase tracking-wider">Usuario Administrador</label>
           <input 
@@ -5525,7 +5731,7 @@ const deletePackageItem = (pkgId) => {
         </div>
 
         <div>
-          <label class="block text-xs font-bold text-slate-300 mb-1.5 uppercase tracking-wider">Contraseña o PIN</label>
+          <label class="block text-xs font-bold text-slate-300 mb-1.5 uppercase tracking-wider">Contraseña Maestra</label>
           <input 
             v-model="adminLoginForm.password" 
             type="password" 
@@ -5548,10 +5754,11 @@ const deletePackageItem = (pkgId) => {
 
         <button 
           type="submit" 
-          class="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black py-3 rounded-xl transition-all shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 text-sm"
+          :disabled="isAdminLoggingIn"
+          class="w-full bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black py-3 rounded-xl transition-all shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 text-sm"
         >
-          <span>Ingresar a Gestión Mayorista</span>
-          <span>→</span>
+          <span>{{ isAdminLoggingIn ? 'Verificando PBKDF2 en Servidor...' : 'Ingresar a Gestión Mayorista' }}</span>
+          <span v-if="!isAdminLoggingIn">→</span>
         </button>
 
         <!-- Botón de Inicio Rápido con Biometría para Administrador -->
@@ -9394,8 +9601,8 @@ const deletePackageItem = (pkgId) => {
               <div class="flex items-center gap-2">
                 <span class="text-xl">🤖</span>
                 <h3 class="text-lg font-black text-white">Bot de Notificaciones de Telegram</h3>
-                <span :class="['text-[10px] font-bold px-2 py-0.5 rounded-full', adminStore.telegramConfig?.botToken && adminStore.telegramConfig?.chatId ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400']">
-                  {{ adminStore.telegramConfig?.botToken && adminStore.telegramConfig?.chatId ? '🟢 Conectado y Activo' : '⚪ Pendiente de Configurar' }}
+                <span :class="['text-[10px] font-bold px-2 py-0.5 rounded-full', (adminStore.serverAuthStatus?.telegramServerConfigured || (adminStore.telegramConfig?.botToken && adminStore.telegramConfig?.chatId)) ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400']">
+                  {{ adminStore.serverAuthStatus?.telegramServerConfigured ? '🔒 Activo vía Servidor Vercel (Token Protegido)' : (adminStore.telegramConfig?.botToken && adminStore.telegramConfig?.chatId ? '🟢 Conectado Local' : '⚪ Pendiente de Configurar') }}
                 </span>
               </div>
               <p class="text-xs text-slate-400 mt-1">
@@ -15337,24 +15544,88 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
             <span>{{ isResettingDb ? 'Restaurando...' : 'Restaurar Base de Datos Depurada' }}</span>
           </button>
           <button 
+            @click="downloadEncryptedVaultFile"
+            :disabled="isExportingEncryptedVault"
+            class="bg-emerald-600/25 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 font-black text-xs px-4 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <span>🔐 {{ isExportingEncryptedVault ? 'Cifrando...' : 'Exportar Bóveda Cifrada (.spro-vault)' }}</span>
+          </button>
+          <button 
+            @click="handleSecuritySweepAndPurge"
+            class="bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/40 font-black text-xs px-4 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+          >
+            <span>🛡️ Re-Sellar & Purgar Legado v2</span>
+          </button>
+          <button 
             @click="downloadBackupFile"
             class="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-4 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
           >
-            <span>📥 Exportar Backup JSON</span>
+            <span>📥 Exportar JSON</span>
           </button>
           <button 
             @click="triggerImportBackup"
             class="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs px-4 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
           >
-            <span>📤 Importar Backup JSON</span>
+            <span>📤 Importar Vault / JSON</span>
           </button>
           <input 
             ref="backupFileInput" 
             type="file" 
-            accept=".json" 
+            accept=".json,.spro-vault" 
             class="hidden" 
             @change="handleBackupFile"
           >
+        </div>
+      </div>
+
+      <!-- CENTRO DE SEGURIDAD & BLINDAJE ANTI-BANDIDOS (BÓVEDA V3 AES-256-GCM) -->
+      <div class="bg-[#020617] rounded-2xl border border-emerald-500/30 p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-800/80 pb-3">
+          <div>
+            <h3 class="text-sm font-black text-emerald-300 uppercase tracking-wider flex items-center gap-2">
+              <span>🛡️</span>
+              <span>Blindaje Criptográfico Bóveda v3 & Protección Anti-Bandidos</span>
+            </h3>
+            <p class="text-[11px] text-slate-400 mt-0.5">
+              Cifrado AES-256-GCM en navegador + llave Web Crypto no-extraíble en IndexedDB + hash PBKDF2-SHA256 (120.000 rondas).
+            </p>
+          </div>
+          <span class="px-3 py-1 rounded-full text-[11px] font-black bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+            BÓVEDA {{ vaultSecurityStatus?.engine || 'VAULT_V3_AES256_GCM' }}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+          <div class="bg-slate-900/70 p-3.5 rounded-xl border border-slate-800 space-y-1">
+            <span class="text-[10px] font-mono uppercase text-slate-400 block">CIFRADO EN DISCO LOCAL</span>
+            <span class="font-black text-emerald-400 block">✅ {{ vaultSecurityStatus?.encryptedVaultEntries || 0 }} bóvedas cifradas AES-256-GCM</span>
+            <span class="text-[11px] text-slate-400 block">Claves heredadas v2 sin cifrar: <strong :class="vaultSecurityStatus?.legacyPlaintextEntries === 0 ? 'text-emerald-400' : 'text-amber-400'">{{ vaultSecurityStatus?.legacyPlaintextEntries || 0 }}</strong></span>
+          </div>
+          <div class="bg-slate-900/70 p-3.5 rounded-xl border border-slate-800 space-y-1">
+            <span class="text-[10px] font-mono uppercase text-slate-400 block">AUTENTICACIÓN & ANTI-FUERZA BRUTA</span>
+            <span :class="['font-black block', adminStore.serverAuthStatus?.serverConfigured ? 'text-emerald-400' : 'text-amber-300']">
+              {{ adminStore.serverAuthStatus?.serverConfigured ? '✅ Servidor PBKDF2 + Cookie HttpOnly' : '🔐 Vault PBKDF2 + Bloqueo 5 intentos' }}
+            </span>
+            <span class="text-[11px] text-slate-400 block">Telegram Env Protegido: <strong class="text-white">{{ adminStore.serverAuthStatus?.telegramServerConfigured ? 'SÍ' : 'Local' }}</strong></span>
+          </div>
+          <div class="bg-slate-900/70 p-3.5 rounded-xl border border-slate-800 space-y-1">
+            <span class="text-[10px] font-mono uppercase text-slate-400 block">INTEGRIDAD COBROS MERCADO PAGO</span>
+            <span class="font-black text-emerald-400 block">✅ Validación Precios en Servidor</span>
+            <span class="text-[11px] text-slate-400 block">Rechaza carritos manipulados ($1) y tokens de prueba no autorizados.</span>
+          </div>
+        </div>
+
+        <div v-if="(vaultSecurityStatus?.auditLog || []).length > 0" class="pt-2 border-t border-slate-800/80 space-y-2">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">📜 Bitácora Anti-Intrusos (Últimos eventos)</span>
+          <div class="max-h-36 overflow-y-auto custom-scrollbar space-y-1.5 pr-1">
+            <div v-for="(ev, idx) in (vaultSecurityStatus.auditLog || []).slice(0, 12)" :key="ev.id || idx" class="flex items-center justify-between gap-2 bg-slate-900/60 px-3 py-1.5 rounded-lg border border-slate-800/80 text-[11px] font-mono">
+              <span :class="[ev.severity === 'warning' || String(ev.type || '').includes('FAIL') || String(ev.type || '').includes('BLOCK') ? 'text-rose-400 font-bold' : 'text-emerald-300']">
+                {{ ev.type }}
+              </span>
+              <span class="text-slate-400 truncate">{{ ev.detail }}</span>
+              <span class="text-slate-500 shrink-0">{{ String(ev.timestamp || '').replace('T', ' ').slice(0, 19) }}</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -16286,7 +16557,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
               <label class="block font-bold uppercase text-slate-400 text-xs">Contraseña de Acceso</label>
               <button 
                 type="button" 
-                @click="resellerAuthForm.password = generateSecurePassword(10)" 
+                @click="resellerAuthForm.password = generateSecurePassword(14)" 
                 class="text-[10px] text-amber-300 font-bold bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded hover:bg-amber-500/20 transition-colors"
               >
                 ⚡ Generar Clave Segura
@@ -16295,10 +16566,11 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
             <input 
               v-model="resellerAuthForm.password" 
               type="text" 
+              :placeholder="selectedResellerForAuth?.passwordHash ? '(Cifrada PBKDF2 - deja vacío para mantener, o ingresa nueva clave)' : 'Mínimo 8 caracteres'"
               class="w-full bg-slate-950 border border-slate-800 focus:border-brand-accent rounded-xl p-3 text-white font-mono font-bold outline-none" 
-              required
+              :required="!selectedResellerForAuth?.passwordHash && !selectedResellerForAuth?.password"
             >
-            <p class="text-[10px] text-slate-500 mt-1">Visible para que puedas suministrársela al distribuidor.</p>
+            <p class="text-[10px] text-slate-500 mt-1">Se cifra con PBKDF2-SHA256 antes de guardarse en la Bóveda v3 y nunca se sube en texto plano a la nube.</p>
           </div>
 
           <div class="p-3 bg-indigo-950/30 border border-indigo-500/20 rounded-xl text-indigo-300 text-[11px] space-y-1.5">
@@ -16605,14 +16877,20 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
           </div>
 
           <div>
-            <label class="block font-bold uppercase text-slate-400 mb-1">Contraseña Maestra</label>
+            <label class="block font-bold uppercase text-slate-400 mb-1">Nueva Contraseña Maestra (Opcional si solo editas nombre/usuario)</label>
             <input 
               v-model="adminAuthForm.password" 
-              type="text" 
+              type="password" 
+              placeholder="Dejar vacío para conservar clave actual (mín. 8 chars si cambias)"
               class="w-full bg-slate-950 border border-slate-800 focus:border-amber-400 rounded-xl p-3 text-white font-mono font-bold outline-none" 
-              required
+              :required="!adminStore.adminAuth?.passwordHash && !adminStore.serverAuthStatus?.serverConfigured"
             >
-            <p class="text-[10px] text-slate-500 mt-1">Guarda esta clave en un lugar seguro. Se almacena cifrada en la base de datos.</p>
+            <p class="text-[10px] text-slate-500 mt-1">Se cifra con PBKDF2-SHA256 (120.000 rondas). Nunca se almacena en texto plano.</p>
+          </div>
+
+          <div v-if="generatedServerHashNotice" class="p-3 bg-amber-950/50 border border-amber-500/40 rounded-xl space-y-1.5">
+            <span class="text-[11px] font-bold text-amber-300 block">🔐 Hash para Vercel Env (ADMIN_PASSWORD_HASH):</span>
+            <code class="block text-[10px] text-white break-all bg-slate-950 p-2 rounded-lg border border-slate-800 select-all">{{ generatedServerHashNotice }}</code>
           </div>
 
           <div>

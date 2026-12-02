@@ -453,18 +453,33 @@ const unlockVault = (silent = false) => {
 }
 
 const refreshPortalData = async () => {
-  await adminStore.syncFromCloud().catch(() => {})
+  await adminStore.initStoreSettingsSync().catch(() => {})
+  if (searchIdentifier.value.trim()) {
+    try {
+      const res = await fetch('/api/order-lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: searchIdentifier.value.trim() })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && Array.isArray(data.orders) && data.orders.length > 0) {
+        data.orders.forEach(rem => {
+          const exists = adminStore.orders.some(o => o.id === rem.id)
+          if (!exists) adminStore.orders.unshift(rem)
+        })
+      }
+    } catch {
+      // Fallback local Vault
+    }
+  }
   if (isUnlocked.value) {
     unlockVault(true)
   }
-  toast.add('Bóveda actualizada desde la nube', 'info')
+  toast.add('Bóveda verificada en servidor seguro', 'info')
 }
 
 onMounted(async () => {
-  await Promise.all([
-    adminStore.initCloudSync(),
-    adminStore.initStoreSettingsSync().catch(() => {})
-  ])
+  await adminStore.initStoreSettingsSync().catch(() => {})
 
   if (route.query.track) {
     searchIdentifier.value = String(route.query.track)

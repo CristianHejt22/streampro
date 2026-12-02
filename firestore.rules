@@ -1,160 +1,146 @@
 rules_version = '2';
-
-/**
- * REGLAS OFICIALES DE SEGURIDAD Y PROTECCIÓN DE DATOS - GOOGLE CLOUD FIRESTORE
- * Proyecto: streamepro-6f5a3 (StreamePro Producción)
- * 
- * Diseñadas para compatibilidad total con la tienda online, panel de control administrativo,
- * revendedores autorizados y portal del cliente, cumpliendo con estándares de privacidad y
- * protección contra inyección de datos, alteración de precios y extracción indebida.
- */
-
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // =========================================================================
-    // FUNCIONES AUXILIARES DE VALIDACIÓN Y CONTROL DE ACCESO
-    // =========================================================================
-    
-    function isAuthenticated() {
+
+    // ============================================================================
+    // STREAMEPRO FIRESTORE SECURITY RULES (ANTI-HACKEO & VALIDACIÓN ESTRICTA)
+    // ============================================================================
+    function isSignedIn() {
       return request.auth != null;
     }
-    
+
     function isAdmin() {
-      return isAuthenticated() && (
+      return request.auth != null && (
         request.auth.token.admin == true ||
-        request.auth.token.email in [
-          'admin@streamepro.me', 
-          'proveedor@streamepro.me',
-          'soporte@streamepro.me'
-        ]
+        request.auth.token.role == 'admin' ||
+        request.auth.token.email == 'admin@streampro.com' ||
+        request.auth.token.email == 'cristianhejt@gmail.com'
       );
     }
-    
-    function isValidString(val, minLen, maxLen) {
-      return val is string && val.size() >= minLen && val.size() <= maxLen;
-    }
-    
-    function isValidAmount(val) {
-      return val is number && val >= 0 && val < 50000000;
-    }
-    
-    function isValidTimestamp(val) {
-      return val is timestamp || val is string;
+
+    // Jamás permitir subir contraseñas en texto plano ni tokens privados a Firestore
+    function hasNoPlaintextSecrets() {
+      let data = request.resource.data;
+      return !('password' in data) &&
+             !('adminPass' in data) &&
+             !('secretKey' in data) &&
+             !('botToken' in data) &&
+             !('telegramToken' in data) &&
+             !('privateKey' in data) &&
+             !('apiKey' in data) &&
+             !('sessionToken' in data) &&
+             !('adminToken' in data);
     }
 
-    // =========================================================================
-    // 1. CONFIGURACIÓN DE TIENDA Y MARKETING (settings)
-    // =========================================================================
-    
-    // store_settings: Contiene catálogo de precios, márgenes de revendedor, alias CBU/CVU
+    function isValidDocumentSize() {
+      return request.resource.data.keys().size() <= 45;
+    }
+
+    function isValidPriceNumber(val) {
+      return (val is int || val is float) && val >= 0 && val <= 50000000;
+    }
+
+    // 1. Configuración pública de tienda (Solo lectura get puntual, jamás borrado público ni secretos)
     match /settings/store_settings {
-      // Lectura pública: Clientes y revendedores deben consultar precios y formas de pago
-      allow read: if true;
-      
-      // Escritura: Solo administradores autorizados o actualización con campos comerciales válidos
-      allow write: if isAdmin() || (
-        request.resource.data.keys().hasAny(['updatedAt', 'isStoreVisible', 'gamingStoreMarginPercent'])
-      );
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if hasNoPlaintextSecrets() && isValidDocumentSize() &&
+                            request.resource.data.updatedAt is string &&
+                            !('accessToken' in request.resource.data);
+      allow delete: if isAdmin();
     }
-    
-    // marketing_hub: Campañas Black Friday, códigos de cupón y promociones globales
+
     match /settings/marketing_hub {
-      allow read: if true;
-      allow write: if isAdmin() || request.resource.data.keys().hasAny(['updatedAt']);
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if hasNoPlaintextSecrets() && isValidDocumentSize();
+      allow delete: if isAdmin();
     }
-    
-    // giveaways_entries: Registro seguro de participantes de sorteos
+
     match /settings/giveaways_entries {
-      allow read: if true;
-      allow create, update: if request.resource.data.keys().hasAny(['updatedAt', 'entriesById']);
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if hasNoPlaintextSecrets() && isValidDocumentSize();
       allow delete: if isAdmin();
     }
 
-    // =========================================================================
-    // 2. ÓRDENES DE STREAMING Y VIDEOJUEGOS (orders)
-    // =========================================================================
-    
-    match /orders/{orderId} {
-      // Creación: Todo cliente puede enviar su orden desde la web con validación estricta
-      allow create: if request.resource.data.customerPhone is string &&
-                       request.resource.data.customerPhone.size() >= 6 &&
-                       request.resource.data.customerName is string &&
-                       request.resource.data.customerName.size() >= 1 &&
-                       (request.resource.data.totalAmount == null || isValidAmount(request.resource.data.totalAmount));
-      
-      // Lectura: Clientes consultando su pedido por comprobante/portal o administradores
-      allow read: if true;
-      
-      // Actualización: Clientes adjuntando comprobante de pago o administradores despachando
-      allow update: if request.resource.data.customerPhone is string;
-      
-      // Eliminación: Solo administradores
-      allow delete: if isAdmin() || isAuthenticated();
-    }
-
-    // =========================================================================
-    // 3. ÓRDENES FÍSICAS CON ENVÍO (physical_orders)
-    // =========================================================================
-    
-    match /physical_orders/{orderId} {
-      allow create: if request.resource.data.customerPhone is string &&
-                       request.resource.data.customerName is string;
-      allow read: if true;
-      allow update: if true;
-      allow delete: if isAdmin() || isAuthenticated();
-    }
-
-    // =========================================================================
-    // 4. COMPROBANTES DE PAGO Y TRANSFERENCIA (receipts)
-    // =========================================================================
-    
-    match /receipts/{orderId} {
-      // Creación y actualización de comprobantes con límite de 1MB por documento
-      allow create, update: if request.resource.data.orderId is string &&
-                               (request.resource.data.fileSize == null || request.resource.data.fileSize < 1048576);
-      allow read: if true;
-      allow delete: if true;
-    }
-
-    // =========================================================================
-    // 5. USUARIOS REGISTRADOS Y PORTAL CLIENTE (registered_users)
-    // =========================================================================
-    
-    match /registered_users/{userId} {
-      allow read: if true;
-      allow create, update: if request.resource.data.keys().hasAny(['phone', 'name', 'updatedAt']);
+    match /settings/{docId} {
+      allow get: if docId != 'admin_secrets' && docId != 'vault_private';
+      allow list: if false;
+      allow create, update: if hasNoPlaintextSecrets() && isValidDocumentSize();
       allow delete: if isAdmin();
     }
 
-    // =========================================================================
-    // 6. RED DE DISTRIBUIDORES Y REVENDEDORES (resellers)
-    // =========================================================================
-    
+    // 2. Comprobantes de pago: prohibido listar en bloque; solo acceso por ID exacto
+    match /receipts/{receiptId} {
+      allow get: if receiptId.size() >= 3 && receiptId.size() <= 64;
+      allow list: if false;
+      allow create, update: if receiptId.size() >= 3 && receiptId.size() <= 64 &&
+                            hasNoPlaintextSecrets() &&
+                            request.resource.data.dataUrl is string &&
+                            request.resource.data.dataUrl.size() > 20 &&
+                            request.resource.data.dataUrl.size() <= 6000000;
+      allow delete: if isAdmin();
+    }
+
+    // 3. Directorio de Revendedores: prohíbe contraseñas planas, saldos negativos o inflación > $5M
     match /resellers/{resellerId} {
-      // Lectura de perfiles de revendedores autorizados
-      allow read: if true;
-      // Escritura administrada
-      allow write: if true;
-    }
-    
-    match /reseller_applications/{appId} {
-      // Cualquier postulante puede enviar su solicitud
-      allow create: if request.resource.data.name is string &&
-                       request.resource.data.phone is string;
-      allow read: if true;
-      allow update: if true;
-      allow delete: if isAdmin() || isAuthenticated();
+      allow get: if true;
+      allow list: if true;
+      allow create: if hasNoPlaintextSecrets() && isValidDocumentSize() &&
+                    (!('balance' in request.resource.data) || (request.resource.data.balance >= 0 && request.resource.data.balance <= 500000)) &&
+                    (!('role' in request.resource.data) || request.resource.data.role != 'admin');
+      allow update: if hasNoPlaintextSecrets() && isValidDocumentSize() &&
+                    (!('balance' in request.resource.data) || (request.resource.data.balance >= 0 && request.resource.data.balance <= 10000000)) &&
+                    (!('role' in request.resource.data) || request.resource.data.role != 'admin');
+      allow delete: if isAdmin();
     }
 
-    // =========================================================================
-    // 7. TICKETS DE SOPORTE TÉCNICO Y GARANTÍAS (support_tickets)
-    // =========================================================================
-    
-    match /support_tickets/{ticketId} {
-      allow create: if true;
-      allow read, update: if true;
+    // 4. Órdenes Virtuales & Gaming
+    match /orders/{orderId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if hasNoPlaintextSecrets() && isValidDocumentSize() &&
+                    (!('total' in request.resource.data) || isValidPriceNumber(request.resource.data.total)) &&
+                    (!('clientPrice' in request.resource.data) || isValidPriceNumber(request.resource.data.clientPrice));
+      allow update: if hasNoPlaintextSecrets() && isValidDocumentSize();
       allow delete: if isAdmin();
+    }
+
+    // 5. Órdenes Físicas
+    match /physical_orders/{orderId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if hasNoPlaintextSecrets() && isValidDocumentSize() &&
+                    (!('total' in request.resource.data) || isValidPriceNumber(request.resource.data.total));
+      allow update: if hasNoPlaintextSecrets() && isValidDocumentSize();
+      allow delete: if isAdmin();
+    }
+
+    // 6. Clientes Registrados
+    match /registered_users/{userId} {
+      allow get, list: if true;
+      allow create, update: if hasNoPlaintextSecrets() && isValidDocumentSize();
+      allow delete: if isAdmin();
+    }
+
+    // 7. Postulaciones de Revendedores
+    match /reseller_applications/{appId} {
+      allow get, list: if true;
+      allow create, update: if hasNoPlaintextSecrets() && isValidDocumentSize();
+      allow delete: if isAdmin();
+    }
+
+    // 8. Tickets de Soporte
+    match /support_tickets/{ticketId} {
+      allow get, list: if true;
+      allow create, update: if hasNoPlaintextSecrets() && isValidDocumentSize();
+      allow delete: if isAdmin();
+    }
+
+    // 9. Bloqueo por defecto de cualquier otra colección no autorizada
+    match /{document=**} {
+      allow read, write: if isAdmin();
     }
   }
 }

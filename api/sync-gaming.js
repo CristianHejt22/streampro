@@ -1,17 +1,64 @@
 import fs from 'fs'
+import {
+  applyApiSecurityHeaders,
+  checkRateLimit,
+  extractAdminSession,
+  sendRateLimitResponse
+} from './_security.js'
+
+function isSafeExternalScrapeUrl(rawUrl) {
+  if (!rawUrl) return true
+  try {
+    const parsed = new URL(String(rawUrl))
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
+    const host = parsed.hostname.toLowerCase()
+    if (
+      host === 'localhost' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      host.endsWith('.local') ||
+      host === '[::1]'
+    ) {
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
-  res.setHeader('Cache-Control', 'no-store, max-age=0')
+  const { blockedExternalOrigin } = applyApiSecurityHeaders(req, res, {
+    methods: 'GET,POST,OPTIONS',
+    noStore: true,
+    publicRead: true
+  })
 
   if (req.method === 'OPTIONS') {
-    return res.status(200).end()
+    if (blockedExternalOrigin) return res.status(403).json({ error: 'Origen no autorizado.' })
+    return res.status(204).end()
   }
 
   const shouldScrape = req.query?.scrape === 'true' || req.query?.scrape === '1' || req.url?.includes('scrape=true')
   const sourceParam = String(req.query?.source || '').trim()
+
+  if (shouldScrape) {
+    const adminSession = extractAdminSession(req)
+    const scrapeLimit = checkRateLimit(req, 'sync_gaming_scrape', {
+      maxRequests: adminSession ? 80 : 6,
+      windowMs: 5 * 60 * 1000,
+      blockMs: 5 * 60 * 1000
+    })
+    if (!scrapeLimit.allowed) {
+      return sendRateLimitResponse(res, scrapeLimit)
+    }
+
+    if (req.query?.customUrl && (!isSafeExternalScrapeUrl(req.query.customUrl) || ((process.env.ADMIN_PASSWORD_HASH || '').trim() && !adminSession))) {
+      return res.status(403).json({ error: 'URL personalizada rechazada por política anti-SSRF.' })
+    }
+  }
 
   // Modo rápido por proveedor o categoría (evita timeouts serverless y permite progreso en vivo en Admin)
   if (shouldScrape && sourceParam) {

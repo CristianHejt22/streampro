@@ -1,34 +1,22 @@
 rules_version = '2';
-
-/**
- * REGLAS DE SEGURIDAD PARA GOOGLE CLOUD STORAGE
- * Proyecto: streamepro-6f5a3 (StreamePro)
- * 
- * Protege la subida de comprobantes de pago, imágenes de catálogo y recursos de marketing
- * impidiendo la subida de archivos ejecutables, scripts o documentos excesivos.
- */
-
 service firebase.storage {
   match /b/{bucket}/o {
-    
-    // Comprobantes de pago (Imágenes JPG, PNG, WEBP o PDF hasta 5MB)
-    match /receipts/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.resource.size < 5 * 1024 * 1024 &&
-                      request.resource.contentType.matches('image/.*|application/pdf');
+    // Subida restringida exclusivamente a comprobantes (imágenes / PDF <= 5MB)
+    match /receipts/{fileName} {
+      allow get: if fileName.size() >= 3 && fileName.size() <= 128;
+      allow list: if false;
+      allow create: if request.resource != null &&
+                    request.resource.size < 5 * 1024 * 1024 &&
+                    (
+                      request.resource.contentType.matches('image/.*') ||
+                      request.resource.contentType == 'application/pdf'
+                    );
+      allow update, delete: if false;
     }
-    
-    // Portadas, Flyers y Diseños de Redes (Imágenes hasta 10MB)
-    match /flyers/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.resource.size < 10 * 1024 * 1024 &&
-                      request.resource.contentType.matches('image/.*');
-    }
-    
-    // Regla general para otros assets públicos
+
+    // Denegar cualquier otra ruta abierta por defecto
     match /{allPaths=**} {
-      allow read: if true;
-      allow write: if request.resource.size < 5 * 1024 * 1024;
+      allow read, write: if false;
     }
   }
 }

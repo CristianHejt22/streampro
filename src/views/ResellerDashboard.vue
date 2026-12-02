@@ -708,9 +708,9 @@ onMounted(async () => {
   biometricsAvailable.value = await isBiometricsAvailable()
   hasEnrolledBiometrics.value = hasBiometricEnrolled('reseller')
 
-  // Auto-restaurar sesión recordada
+  // Auto-restaurar sesión recordada (HMAC-SHA256 verificada)
   if (!resellerStore.isAuthenticated) {
-    const saved = getRememberedSession('reseller')
+    const saved = await getRememberedSession('reseller')
     if (saved?.id) {
       const found = adminStore.resellers.find(r => r.id === saved.id || r.username?.toLowerCase() === saved.username?.toLowerCase())
       if (found && found.isActive !== false) {
@@ -736,7 +736,7 @@ const handleLogin = async () => {
     const res = await resellerStore.login(loginForm.value.username, loginForm.value.password)
     if (res.success) {
       if (rememberSession.value) {
-        saveRememberedSession('reseller', res.reseller)
+        await saveRememberedSession('reseller', res.reseller)
       } else {
         clearRememberedSession('reseller')
       }
@@ -770,7 +770,7 @@ const handleBiometricLogin = async () => {
         resellerStore.sessionUser = { ...found }
         resellerStore.wallet = found.balance || 0
         if (rememberSession.value) {
-          saveRememberedSession('reseller', found)
+          await saveRememberedSession('reseller', found)
         }
         toast.add(`🔓 ¡Acceso biométrico verificado! Bienvenido, ${found.name}`, 'success')
         return

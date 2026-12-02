@@ -1,8 +1,34 @@
+import crypto from 'crypto'
 import { MercadoPagoConfig, Payment } from 'mercadopago'
 import https from 'https'
+import { applyApiSecurityHeaders, constantTimeEqual } from './_security.js'
 
-const OFFICIAL_TELEGRAM_BOT_TOKEN = '9120060693:AAFynj7rM0cfElf1PMZ0fox9fZxj3wLqA30'
-const OFFICIAL_TELEGRAM_CHAT_ID = '7994226676'
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function verifyMercadoPagoSignature(req, paymentId) {
+  const secret = (process.env.MP_WEBHOOK_SECRET || '').trim()
+  if (!secret) return true
+
+  const xSignature = String(req?.headers?.['x-signature'] || '')
+  const xRequestId = String(req?.headers?.['x-request-id'] || '')
+  if (!xSignature || !paymentId) return false
+
+  const parts = {}
+  xSignature.split(',').forEach(part => {
+    const [k, v] = part.split('=').map(s => s.trim())
+    if (k && v) parts[k] = v
+  })
+
+  if (!parts.ts || !parts.v1) return false
+  const manifest = `id:${paymentId};request-id:${xRequestId};ts:${parts.ts};`
+  const expected = crypto.createHmac('sha256', secret).update(manifest).digest('hex')
+  return constantTimeEqual(parts.v1.toLowerCase(), expected.toLowerCase())
+}
 
 function sendTelegramMessage(token, chatId, text) {
   return new Promise((resolve, reject) => {
@@ -40,37 +66,39 @@ function sendTelegramMessage(token, chatId, text) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  applyApiSecurityHeaders(req, res, {
+    methods: 'GET,POST,OPTIONS',
+    noStore: true,
+    publicRead: false
+  })
 
   if (req.method === 'OPTIONS') {
-    return res.status(200).end()
+    return res.status(204).end()
   }
 
   // Mercado Pago envía notificaciones por POST (o GET en ciertos tests de IPN)
   const query = req.query || {}
   const body = req.body || {}
 
-  // Extraer el ID de pago de Mercado Pago
-  // Formato Webhook v2: body.data.id o query['data.id']
-  // Formato IPN legado: query.id o query['data.id'] o body.id
-  const paymentId = 
-    (body?.data?.id) || 
-    (body?.id) || 
-    (query['data.id']) || 
-    (query?.id) || 
+  const paymentId =
+    body?.data?.id ||
+    body?.id ||
+    query['data.id'] ||
+    query?.id ||
     null
 
-  const type = (body?.type) || (body?.action) || (query?.type) || (query?.topic) || ''
+  const type = body?.type || body?.action || query?.type || query?.topic || ''
 
-  // Si es un ping de prueba de Mercado Pago sin payment ID, responder 200 OK inmediatamente
   if (!paymentId) {
     return res.status(200).json({ received: true, message: 'Ping de webhook recibido correctamente.' })
   }
 
-  // Si no es un evento de pago (ej: merchant_order), confirmar recepción con 200
-  if (type && !type.includes('payment')) {
+  if (!verifyMercadoPagoSignature(req, paymentId)) {
+    console.warn(`[MP WEBHOOK] Firma HMAC inválida rechazada para pago ${paymentId}`)
+    return res.status(401).json({ received: false, error: 'Invalid webhook signature' })
+  }
+
+  if (type && !String(type).includes('payment')) {
     return res.status(200).json({ received: true, type, ignored: true })
   }
 
@@ -111,25 +139,29 @@ export default async function handler(req, res) {
       const telegramMsg = [
         '<b>💰 PAGO APROBADO EN MERCADO PAGO 🇦🇷</b>',
         '',
-        `📦 <b>N° de Orden:</b> <code>#${orderId}</code>`,
-        `💵 <b>Monto Acreditado:</b> <code>$${amount.toLocaleString()} ARS</code>`,
-        `💳 <b>Medio de Pago:</b> ${paymentMethod.toUpperCase()} (${paymentType})`,
-        `👤 <b>Pagador:</b> ${payerName} (<code>${payerEmail}</code>)`,
-        `🆔 <b>ID Mercado Pago:</b> <code>${paymentId}</code>`,
-        `⏱️ <b>Estado:</b> Aprobado Inmediato (${statusDetail})`,
+        `📦 <b>N° de Orden:</b> <code>#${escapeHtml(orderId)}</code>`,
+        `💵 <b>Monto Acreditado:</b> <code>$${Number(amount).toLocaleString()} ARS</code>`,
+        `💳 <b>Medio de Pago:</b> ${escapeHtml(String(paymentMethod).toUpperCase())} (${escapeHtml(paymentType)})`,
+        `👤 <b>Pagador:</b> ${escapeHtml(payerName)} (<code>${escapeHtml(payerEmail)}</code>)`,
+        `🆔 <b>ID Mercado Pago:</b> <code>${escapeHtml(paymentId)}</code>`,
+        `⏱️ <b>Estado:</b> Aprobado Inmediato (${escapeHtml(statusDetail)})`,
         '',
         '⚡ <b>Acción Requerida:</b>',
         'Verificar pedido en el Panel Admin y entregar credenciales en <b>60 a 90 min</b>.'
       ].join('\n')
 
-      const token = process.env.TELEGRAM_BOT_TOKEN || OFFICIAL_TELEGRAM_BOT_TOKEN
-      const chatId = process.env.TELEGRAM_CHAT_ID || OFFICIAL_TELEGRAM_CHAT_ID
+      const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
+      const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim()
 
-      try {
-        await sendTelegramMessage(token, chatId, telegramMsg)
-        console.log(`[MP WEBHOOK] Alerta Telegram enviada con éxito para orden #${orderId}`)
-      } catch (tgErr) {
-        console.error('[MP WEBHOOK] Error enviando Telegram:', tgErr.message)
+      if (token && chatId) {
+        try {
+          await sendTelegramMessage(token, chatId, telegramMsg)
+          console.log(`[MP WEBHOOK] Alerta Telegram enviada con éxito para orden #${orderId}`)
+        } catch (tgErr) {
+          console.error('[MP WEBHOOK] Error enviando Telegram:', tgErr.message)
+        }
+      } else {
+        console.warn('[MP WEBHOOK] TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID no configurados en servidor.')
       }
     }
 

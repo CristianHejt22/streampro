@@ -1,72 +1,101 @@
 import { MercadoPagoConfig, Preference } from 'mercadopago'
+import {
+  applyApiSecurityHeaders,
+  checkRateLimit,
+  isOriginAllowed,
+  sanitizeSecurityInput,
+  sendRateLimitResponse,
+  validateCheckoutItemsSecurity
+} from './_security.js'
 
 export default async function handler(req, res) {
-  // Configuración de CORS
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+  const { blockedExternalOrigin } = applyApiSecurityHeaders(req, res, {
+    methods: 'POST,OPTIONS',
+    noStore: true
+  })
 
   if (req.method === 'OPTIONS') {
-    return res.status(200).end()
+    if (blockedExternalOrigin) return res.status(403).json({ error: 'Origen externo no autorizado.' })
+    return res.status(204).end()
+  }
+
+  if (blockedExternalOrigin) {
+    return res.status(403).json({ error: 'Origen no autorizado para generar preferencias de pago.' })
   }
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Método no permitido. Utiliza POST.' })
   }
 
+  const rateResult = checkRateLimit(req, 'create_preference', {
+    maxRequests: 25,
+    windowMs: 5 * 60 * 1000,
+    blockMs: 5 * 60 * 1000
+  })
+  if (!rateResult.allowed) {
+    return sendRateLimitResponse(res, rateResult)
+  }
+
   try {
-    const { 
-      items = [], 
-      orderId, 
-      payerName = '', 
-      payerEmail = '', 
+    const cleanBody = sanitizeSecurityInput(req.body || {})
+    const {
+      items = [],
+      orderId,
+      payerName = '',
+      payerEmail = '',
       payerPhone = '',
       origin = 'https://streamepro.me',
       customAccessToken = ''
-    } = req.body || {}
+    } = cleanBody
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ error: 'El carrito no contiene productos para cobrar.' })
     }
 
+    const safeCustomToken = /^(APP_USR-|TEST-)[A-Za-z0-9_-]{10,}$/.test(String(customAccessToken || '').trim())
+      ? String(customAccessToken).trim()
+      : ''
+
     // Prioridad del Access Token:
-    // 1) Enviado desde el panel de configuración de la tienda
-    // 2) Variable de entorno en Vercel / Hosting
+    // 1) Variable de entorno segura del servidor (salvo token válido específico de tienda distribuidor)
     const accessToken = (
-      customAccessToken || 
-      process.env.MP_ACCESS_TOKEN || 
-      process.env.MERCADOPAGO_ACCESS_TOKEN || 
+      safeCustomToken ||
+      process.env.MP_ACCESS_TOKEN ||
+      process.env.MERCADOPAGO_ACCESS_TOKEN ||
       ''
     ).trim()
 
     if (!accessToken) {
-      return res.status(400).json({ 
+      return res.status(400).json({
         error: 'Mercado Pago no está configurado. Por favor ingresa tu Access Token en el Panel de Administración o configura la variable de entorno MP_ACCESS_TOKEN.',
-        missingCredentials: true 
+        missingCredentials: true
       })
     }
 
-    const client = new MercadoPagoConfig({ 
+    const cleanOrderId = String(orderId || `ORD-${Date.now().toString().slice(-6)}`).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48)
+    const validation = await validateCheckoutItemsSecurity(items, req, cleanOrderId)
+    if (!validation.valid) {
+      return res.status(400).json({
+        error: validation.error || 'Error de validación en los precios del carrito.',
+        securityBlocked: true
+      })
+    }
+
+    const client = new MercadoPagoConfig({
       accessToken,
       options: { timeout: 10000 }
     })
 
-    const cleanOrderId = orderId || `ORD-${Date.now().toString().slice(-6)}`
-    const baseOrigin = origin.replace(/\/$/, '')
-
-    // Formatear items para Mercado Pago
-    const mpItems = items.map((item, idx) => {
-      const unitPrice = Math.round(Number(item.price || item.clientPrice || item.unitPrice || 0))
-      return {
-        id: String(item.id || `ITEM-${idx + 1}`),
-        title: String(item.title || item.name || 'Servicio Digital StreamePro').slice(0, 255),
-        description: String(item.description || item.planLabel || item.platform || 'Licencia Oficial StreamePro').slice(0, 255),
-        picture_url: item.image || 'https://image.api.playstation.com/vulcan/ap/rnd/202203/0302/bZ1JTRXzoyl3hkcsloKcCgdB.jpg',
-        quantity: Math.max(1, parseInt(item.quantity || 1, 10)),
-        unit_price: Math.max(1, unitPrice),
-        currency_id: 'ARS'
-      }
-    })
+    const safeOrigin = isOriginAllowed(origin) ? String(origin).replace(/\/$/, '') : 'https://streamepro.me'
+    const mpItems = validation.sanitizedItems.map((item, idx) => ({
+      id: item.id || `ITEM-${idx + 1}`,
+      title: String(item.title || 'Servicio Digital StreamePro').slice(0, 255),
+      description: String(item.description || 'Licencia Oficial StreamePro').slice(0, 255),
+      picture_url: item.picture_url || 'https://image.api.playstation.com/vulcan/ap/rnd/202203/0302/bZ1JTRXzoyl3hkcsloKcCgdB.jpg',
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      currency_id: 'ARS'
+    }))
 
     const preference = new Preference(client)
     const preferenceData = {
@@ -74,21 +103,21 @@ export default async function handler(req, res) {
         items: mpItems,
         external_reference: cleanOrderId,
         payer: {
-          name: payerName || 'Cliente StreamePro',
-          email: payerEmail || 'cliente@streamepro.me',
+          name: String(payerName || 'Cliente StreamePro').slice(0, 120),
+          email: String(payerEmail || 'cliente@streamepro.me').slice(0, 120),
           phone: {
-            number: payerPhone ? String(payerPhone).replace(/[^0-9]/g, '') : ''
+            number: payerPhone ? String(payerPhone).replace(/[^0-9]/g, '').slice(0, 20) : ''
           }
         },
         back_urls: {
-          success: `${baseOrigin}/?mp_status=approved&order_id=${cleanOrderId}`,
-          pending: `${baseOrigin}/?mp_status=pending&order_id=${cleanOrderId}`,
-          failure: `${baseOrigin}/?mp_status=failure&order_id=${cleanOrderId}`
+          success: `${safeOrigin}/?mp_status=approved&order_id=${cleanOrderId}`,
+          pending: `${safeOrigin}/?mp_status=pending&order_id=${cleanOrderId}`,
+          failure: `${safeOrigin}/?mp_status=failure&order_id=${cleanOrderId}`
         },
         auto_return: 'approved',
-        notification_url: `${baseOrigin}/api/mp-webhook`,
+        notification_url: 'https://streamepro.me/api/mp-webhook',
         statement_descriptor: 'STREAMEPRO',
-        binary_mode: false // Permite pagos pendientes (ej: Rapipago/Pago Fácil o revisión)
+        binary_mode: false
       }
     }
 

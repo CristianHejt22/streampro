@@ -1,7 +1,13 @@
 import https from 'https'
+import {
+  applyApiSecurityHeaders,
+  checkRateLimit,
+  extractAdminSession,
+  sanitizeSecurityInput,
+  sendRateLimitResponse
+} from './_security.js'
 
-const OFFICIAL_TELEGRAM_BOT_TOKEN = '9120060693:AAFynj7rM0cfElf1PMZ0fox9fZxj3wLqA30'
-const OFFICIAL_TELEGRAM_CHAT_ID = '7994226676'
+const MAX_RECEIPT_DATAURL_LEN = 8 * 1024 * 1024
 
 function escapeHtml(str) {
   if (!str) return ''
@@ -151,42 +157,79 @@ async function sendTelegramMedia(token, chatId, parsedFile, fileName = 'comproba
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+  const { blockedExternalOrigin } = applyApiSecurityHeaders(req, res, {
+    methods: 'POST,OPTIONS',
+    noStore: true
+  })
 
   if (req.method === 'OPTIONS') {
-    return res.status(200).end()
+    if (blockedExternalOrigin) return res.status(403).json({ error: 'Origen externo no autorizado.' })
+    return res.status(204).end()
+  }
+
+  if (blockedExternalOrigin) {
+    return res.status(403).json({ error: 'Origen no autorizado.' })
   }
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' })
   }
 
+  const rateResult = checkRateLimit(req, 'notify_order', {
+    maxRequests: 25,
+    windowMs: 10 * 60 * 1000,
+    blockMs: 5 * 60 * 1000
+  })
+  if (!rateResult.allowed) {
+    return sendRateLimitResponse(res, rateResult)
+  }
+
   try {
-    const body = req.body || {}
-    const token = body.telegramToken || process.env.TELEGRAM_BOT_TOKEN || OFFICIAL_TELEGRAM_BOT_TOKEN
-    const chatId = body.telegramChatId || process.env.TELEGRAM_CHAT_ID || OFFICIAL_TELEGRAM_CHAT_ID
+    const body = sanitizeSecurityInput(req.body || {})
+    const adminSession = extractAdminSession(req)
+    const envToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
+    const envChatId = (process.env.TELEGRAM_CHAT_ID || '').trim()
+
+    // Solo una sesión Admin verificada puede probar tokens o enviar mensajes arbitrarios
+    const isAdminPrivilegedAction = Boolean(body.test || body.customMessage || body.telegramToken)
+    if (isAdminPrivilegedAction && !adminSession) {
+      if (body.customMessage) {
+        return res.status(401).json({ error: 'Se requiere sesión Admin autenticada para mensajes personalizados.' })
+      }
+    }
+
+    const token = adminSession && body.telegramToken
+      ? String(body.telegramToken).trim()
+      : envToken
+    const chatId = adminSession && body.telegramChatId
+      ? String(body.telegramChatId).trim()
+      : envChatId
 
     if (!token || !chatId) {
-      return res.status(200).json({ 
-        success: false, 
-        message: 'Telegram no configurado aún (falta TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID)' 
+      return res.status(200).json({
+        success: false,
+        message: 'Telegram no configurado en variables seguras del servidor (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)'
       })
     }
 
-    // Mensaje de prueba desde el panel
+    // Mensaje de prueba desde el panel (requiere sesión Admin si el servidor tiene auth configurado)
     if (body.test) {
+      if ((process.env.ADMIN_PASSWORD_HASH || '').trim() && !adminSession) {
+        return res.status(401).json({ error: 'Inicia sesión como Administrador para probar el Bot.' })
+      }
       const result = await sendTelegramMessage(
-        token, 
-        chatId, 
-        '🔔 <b>¡Conexión Exitosa con StreamePro!</b>\n\nTu Bot de Telegram está configurado correctamente y listo para enviarte cada nuevo pedido en tiempo real.'
+        token,
+        chatId,
+        '🔔 <b>¡Conexión Segura Exitosa con StreamePro!</b>\n\nTu Bot de Telegram está protegido y listo para enviarte cada nuevo pedido en tiempo real.'
       )
       return res.status(200).json({ success: true, result })
     }
 
-    // Envío directo o reenvío de comprobante desde el panel de administración
+    // Envío directo o reenvío de comprobante
     if (body.sendReceiptOnly && body.receipt && body.receipt.dataUrl) {
+      if (String(body.receipt.dataUrl).length > MAX_RECEIPT_DATAURL_LEN) {
+        return res.status(413).json({ error: 'El comprobante excede el límite permitido (8MB).' })
+      }
       const orderNum = body.orderId || body.receipt.orderId || 'S/N'
       const custName = body.customerName || body.receipt.customerName || 'Cliente'
       const custPhone = body.customerPhone || body.receipt.customerPhone || ''

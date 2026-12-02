@@ -48,16 +48,32 @@ export function sanitizeString(val) {
  * - Sanitiza strings contra scripts maliciosos
  * - Protege contraseñas en texto plano si stripSensitive está activado
  */
-export function sanitizePayload(data, stripSensitive = false) {
+export function sanitizePayload(data, stripSensitive = true) {
   if (!data || typeof data !== 'object') return data
   if (Array.isArray(data)) {
     return data.map(item => sanitizePayload(item, stripSensitive))
   }
   const clean = {}
+  const SENSITIVE_KEYS = new Set([
+    'password',
+    'adminpass',
+    'secretkey',
+    'bottoken',
+    'telegramtoken',
+    'apikey',
+    'privatekey',
+    'sessiontoken',
+    'admintoken'
+  ])
   for (const [k, v] of Object.entries(data)) {
     if (v === undefined) continue
-    // Protección de credenciales confidenciales en la nube
-    if (stripSensitive && (k.toLowerCase() === 'password' || k.toLowerCase() === 'secretkey' || k.toLowerCase() === 'adminpass')) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+    const kLower = k.toLowerCase()
+    // Protección estricta anti-filtración: jamás subir contraseñas planas ni tokens de bot a Firestore
+    if (stripSensitive && SENSITIVE_KEYS.has(kLower)) {
+      continue
+    }
+    if (stripSensitive && kLower === 'passwordhash' && typeof v === 'string' && !v.startsWith('pbkdf2_sha256$')) {
       continue
     }
     if (typeof v === 'string') {
@@ -427,7 +443,7 @@ export async function fetchStoreSettingsViaRest() {
 export async function saveStoreSettingsToFirebase(settings) {
   if (!settings) return { success: false, reason: 'Sin datos de configuración' }
 
-  const data = {
+  const data = sanitizePayload({
     isStoreVisible: typeof settings.isStoreVisible === 'boolean' ? settings.isStoreVisible : true,
     isPhysicalStoreVisible: typeof settings.isPhysicalStoreVisible === 'boolean' ? settings.isPhysicalStoreVisible : false,
     gamingStoreMarginPercent: Number(settings.gamingStoreMarginPercent ?? 20),
@@ -441,7 +457,7 @@ export async function saveStoreSettingsToFirebase(settings) {
     ...(settings.providerBankInfo && typeof settings.providerBankInfo === 'object' ? { providerBankInfo: JSON.parse(JSON.stringify(settings.providerBankInfo)) } : {}),
     ...(Array.isArray(settings.providerBankAccounts) ? { providerBankAccounts: JSON.parse(JSON.stringify(settings.providerBankAccounts)) } : {}),
     updatedAt: new Date().toISOString()
-  }
+  }, true)
 
   // 1. Intentar con Firestore SDK nativo
   if (!dbInstance) {
@@ -566,8 +582,10 @@ export async function saveResellerToFirebase(resellerData) {
 
   try {
     const rawRes = JSON.parse(JSON.stringify(resellerData))
-    // Sanitizar revendedor
-    const cleanRes = sanitizePayload(rawRes, false)
+    delete rawRes.password
+    // Sanitizar revendedor y eliminar siempre contraseñas en texto plano antes de subir a Firestore
+    const cleanRes = sanitizePayload(rawRes, true)
+    delete cleanRes.password
     cleanRes.updatedAt = new Date().toISOString()
     cleanRes.serverTimestamp = serverTimestamp()
     const docId = String(cleanRes.id || `RES-${Date.now().toString().slice(-4)}`)

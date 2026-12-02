@@ -3,7 +3,26 @@ import physicalCategoriesData from '../assets/physicalCategories.json'
 import physicalProductsData from '../assets/physicalProducts.json'
 import gamingCategoriesData from '../assets/gamingCategories.json'
 import gamingSubcategoriesData from '../assets/gamingSubcategories.json'
-import { loadDb, saveDb, saveDbSilent, DB_KEYS, clearDbAll, broadcastDbChange } from '../services/db'
+import {
+  loadDb,
+  saveDb,
+  saveDbSilent,
+  DB_KEYS,
+  clearDbAll,
+  broadcastDbChange,
+  generateSecurePassword,
+  recordSecurityAuditEvent,
+  getVaultSecurityStatus,
+  purgeLegacyPlaintextKeys
+} from '../services/db'
+import {
+  hashPasswordPbkdf2,
+  verifyPasswordPbkdf2,
+  checkAuthLockout,
+  recordAuthFailure,
+  resetAuthFailures,
+  constantTimeEqual
+} from '../services/cryptoVault'
 import { parseBankEmail, matchTransferWithOrders } from '../services/bankEmailParser'
 import { deleteReceipt } from '../services/receiptCloudStorage'
 import { parseArgentinePrice } from '../utils/pricing'
@@ -1156,7 +1175,9 @@ export const DEFAULT_INITIAL_RESELLERS = [
     name: 'Distribuidor Oficial StreamePro', 
     storeName: 'StreamePro Store',
     username: 'distribuidor',
-    password: 'StreamDistribuidor2026*',
+    password: '',
+    passwordHash: '',
+    requiresPasswordSetup: true,
     isActive: true,
     contactNumber: OFFICIAL_PROVIDER_WHATSAPP,
     cbuAlias: 'STREAMEPRO',
@@ -1418,28 +1439,38 @@ export const useAdminStore = defineStore('admin', {
   state: () => {
     const initialBank = getInitialProviderBankSetup()
     return {
-      // Credenciales Maestras Verídicas de Administrador
+      // Credenciales Maestras de Administrador (sin secretos en código fuente)
       adminAuth: (() => {
         const auth = loadDb(DB_KEYS.ADMIN_AUTH, {
           username: 'admin',
-          password: 'StreamPro2026*Admin',
+          password: '',
+          passwordHash: '',
+          requiresInitialSetup: false,
           name: 'Administrador Principal',
           whatsapp: OFFICIAL_PROVIDER_WHATSAPP
         })
         auth.whatsapp = sanitizePhone(auth.whatsapp)
+        if (!auth.username) auth.username = 'admin'
         return auth
       })(),
 
-      // Configuración de Notificaciones Automáticas por Telegram Bot
+      adminSessionToken: '',
+      serverAuthStatus: {
+        checked: false,
+        serverConfigured: false,
+        telegramServerConfigured: false,
+        mpServerConfigured: false,
+        mpWebhookSecretConfigured: false
+      },
+
+      // Configuración de Notificaciones Automáticas por Telegram Bot (gestionadas por servidor Vercel Env)
       telegramConfig: (() => {
         const conf = loadDb(DB_KEYS.TELEGRAM_CONFIG, {
-          botToken: '9120060693:AAFynj7rM0cfElf1PMZ0fox9fZxj3wLqA30',
-          chatId: '7994226676',
+          botToken: '',
+          chatId: '',
           enabled: true
         })
-        if (!conf.botToken) conf.botToken = '9120060693:AAFynj7rM0cfElf1PMZ0fox9fZxj3wLqA30'
-        if (!conf.chatId) conf.chatId = '7994226676'
-        conf.enabled = true
+        if (conf.enabled === undefined) conf.enabled = true
         return conf
       })(),
 
@@ -3087,14 +3118,221 @@ export const useAdminStore = defineStore('admin', {
       }
     },
 
-    // Gestión de Credenciales Maestras del Administrador
-    updateAdminAuth({ username, password, name, whatsapp }) {
+    // Gestión de Credenciales Maestras del Administrador (PBKDF2 + Sesión Servidor)
+    async fetchServerAuthStatus() {
+      try {
+        if (typeof window === 'undefined') return this.serverAuthStatus
+        const res = await fetch('/api/auth-session?action=status', {
+          method: 'GET',
+          credentials: 'same-origin'
+        })
+        const contentType = res.headers.get('content-type') || ''
+        if (!res.ok || !contentType.includes('application/json')) {
+          return this.serverAuthStatus
+        }
+        const data = await res.json()
+        this.serverAuthStatus = {
+          checked: true,
+          serverConfigured: Boolean(data.serverConfigured),
+          telegramServerConfigured: Boolean(data.telegramServerConfigured),
+          mpServerConfigured: Boolean(data.mpServerConfigured),
+          mpWebhookSecretConfigured: Boolean(data.mpWebhookSecretConfigured),
+          authenticated: Boolean(data.authenticated)
+        }
+      } catch {
+        // Entorno local offline / sin funciones serverless
+      }
+      return this.serverAuthStatus
+    },
+
+    async verifyAdminCredentials(username, password, { skipLockout = false } = {}) {
+      const u = String(username || '').trim()
+      const p = String(password || '')
+      if (!u || !p) {
+        return { success: false, error: 'Ingresa usuario y contraseña.' }
+      }
+
+      if (!skipLockout) {
+        const lock = checkAuthLockout('admin_panel')
+        if (lock.blocked) {
+          recordSecurityAuditEvent('admin_lockout_blocked', { username: u, retryAfterSec: lock.retryAfterSec })
+          return {
+            success: false,
+            blocked: true,
+            error: `Bloqueo anti-fuerza bruta activo. Espera ${Math.ceil(lock.retryAfterSec / 60)} min para reintentar.`
+          }
+        }
+      }
+
+      // 1. Verificar contra el servidor seguro (/api/auth-session) si está disponible
+      let serverRespondedAuthoritatively = false
+      try {
+        if (typeof window !== 'undefined') {
+          const res = await fetch('/api/auth-session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ action: 'login', username: u, password: p })
+          })
+          const contentType = res.headers.get('content-type') || ''
+          if (contentType.includes('application/json')) {
+            const data = await res.json()
+            if (res.status === 429) {
+              recordSecurityAuditEvent('admin_server_rate_limit', { username: u })
+              return { success: false, blocked: true, error: data.error || 'Demasiados intentos.' }
+            }
+            if (res.ok && data.authenticated) {
+              serverRespondedAuthoritatively = true
+              this.adminSessionToken = data.token || ''
+              this.serverAuthStatus.serverConfigured = true
+              this.serverAuthStatus.authenticated = true
+              resetAuthFailures('admin_panel')
+              if (!this.adminAuth.passwordHash || this.adminAuth.password) {
+                this.adminAuth.passwordHash = await hashPasswordPbkdf2(p)
+                this.adminAuth.password = ''
+                this.adminAuth.requiresInitialSetup = false
+                this.persist(DB_KEYS.ADMIN_AUTH)
+              }
+              recordSecurityAuditEvent('admin_login_server_ok', { username: u })
+              return { success: true, via: 'server', session: data.session }
+            }
+            if (data.serverConfigured === true) {
+              serverRespondedAuthoritatively = true
+              if (!skipLockout) {
+                const fail = recordAuthFailure('admin_panel')
+                recordSecurityAuditEvent('admin_login_failed', { username: u, attemptsRemaining: fail.attemptsRemaining })
+                return {
+                  success: false,
+                  blocked: fail.blocked,
+                  error: fail.blocked
+                    ? 'Cuenta bloqueada temporalmente (15 min) tras múltiples intentos fallidos.'
+                    : (data.error || `Usuario o contraseña incorrectos. Restan ${fail.attemptsRemaining} intento(s).`)
+                }
+              }
+              return { success: false, error: data.error || 'Credenciales inválidas.' }
+            }
+          }
+        }
+      } catch {
+        // Sin servidor disponible (dev offline): continuar con Bóveda PBKDF2 local
+      }
+
+      if (serverRespondedAuthoritatively) {
+        return { success: false, error: 'Credenciales inválidas.' }
+      }
+
+      // 2. Fallback Bóveda Local PBKDF2 (cuando Vercel Auth no está configurado)
+      const storedHash = String(this.adminAuth?.passwordHash || '').trim()
+      const legacyPlain = String(this.adminAuth?.password || '').trim()
+      if (!storedHash && !legacyPlain) {
+        return {
+          success: false,
+          requiresInitialSetup: true,
+          error: 'La nueva Bóveda v3 requiere configurar una Contraseña Maestra inicial.'
+        }
+      }
+
+      const expectedUser = String(this.adminAuth?.username || 'admin').trim().toLowerCase()
+      const userOk = constantTimeEqual(u.toLowerCase(), expectedUser)
+      let passOk = false
+      if (storedHash) {
+        passOk = await verifyPasswordPbkdf2(p, storedHash)
+      } else if (legacyPlain) {
+        passOk = constantTimeEqual(p, legacyPlain)
+        if (passOk && userOk) {
+          this.adminAuth.passwordHash = await hashPasswordPbkdf2(p)
+          this.adminAuth.password = ''
+          this.adminAuth.requiresInitialSetup = false
+          this.persist(DB_KEYS.ADMIN_AUTH)
+        }
+      }
+
+      if (userOk && passOk) {
+        resetAuthFailures('admin_panel')
+        recordSecurityAuditEvent('admin_login_vault_ok', { username: u })
+        return { success: true, via: 'vault' }
+      }
+
+      if (!skipLockout) {
+        const fail = recordAuthFailure('admin_panel')
+        recordSecurityAuditEvent('admin_login_vault_failed', { username: u, attemptsRemaining: fail.attemptsRemaining })
+        return {
+          success: false,
+          blocked: fail.blocked,
+          error: fail.blocked
+            ? 'Demasiados intentos fallidos. Acceso bloqueado por 15 minutos.'
+            : `Usuario o contraseña incorrectos. Te quedan ${fail.attemptsRemaining} intento(s).`
+        }
+      }
+      return { success: false, error: 'Credenciales inválidas.' }
+    },
+
+    async setupInitialMasterPassword({ username, password, name, whatsapp }) {
+      if (this.adminAuth?.passwordHash || this.adminAuth?.password || this.serverAuthStatus?.serverConfigured) {
+        return { success: false, error: 'La Contraseña Maestra ya fue configurada previamente.' }
+      }
+      const cleanPass = String(password || '').trim()
+      if (cleanPass.length < 10) {
+        return { success: false, error: 'Por seguridad anti-hackeo, usa al menos 10 caracteres en la Clave Maestra.' }
+      }
+      const hash = await hashPasswordPbkdf2(cleanPass)
+      this.adminAuth = {
+        username: String(username || 'admin').trim() || 'admin',
+        password: '',
+        passwordHash: hash,
+        requiresInitialSetup: false,
+        name: String(name || 'Administrador Principal').trim(),
+        whatsapp: sanitizePhone(whatsapp || OFFICIAL_PROVIDER_WHATSAPP)
+      }
+      this.persist(DB_KEYS.ADMIN_AUTH)
+      resetAuthFailures('admin_panel')
+      recordSecurityAuditEvent('admin_initial_master_setup', { username: this.adminAuth.username })
+      return { success: true, serverHashSuggestion: hash }
+    },
+
+    async updateAdminAuth({ username, password, name, whatsapp }) {
       if (username) this.adminAuth.username = username.trim()
-      if (password) this.adminAuth.password = password.trim()
+      let serverHashSuggestion = ''
+      if (password && password.trim()) {
+        const cleanPass = password.trim()
+        if (cleanPass.length < 8) {
+          return { success: false, error: 'La contraseña maestra debe tener al menos 8 caracteres.' }
+        }
+        this.adminAuth.passwordHash = await hashPasswordPbkdf2(cleanPass)
+        this.adminAuth.password = ''
+        this.adminAuth.requiresInitialSetup = false
+        serverHashSuggestion = this.adminAuth.passwordHash
+        recordSecurityAuditEvent('admin_password_rotated', { username: this.adminAuth.username })
+      }
       if (name) this.adminAuth.name = name.trim()
       if (whatsapp) this.adminAuth.whatsapp = whatsapp.trim()
       this.persist(DB_KEYS.ADMIN_AUTH)
-      return { success: true }
+      return { success: true, serverHashSuggestion }
+    },
+
+    async logoutAdminSession() {
+      this.adminSessionToken = ''
+      this.serverAuthStatus.authenticated = false
+      try {
+        if (typeof window !== 'undefined') {
+          await fetch('/api/auth-session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ action: 'logout' })
+          })
+        }
+      } catch {
+        // ignore network error
+      }
+      recordSecurityAuditEvent('admin_logout', { username: this.adminAuth?.username || 'admin' })
+    },
+
+    runSecuritySweepAndPurgeLegacy() {
+      const purgedCount = purgeLegacyPlaintextKeys()
+      const status = getVaultSecurityStatus()
+      recordSecurityAuditEvent('vault_security_sweep', { purgedCount })
+      return { purgedCount, status }
     },
 
     // Actualizar Datos Bancarios del Proveedor (Sincroniza con la cuenta activa y la nube global)
@@ -4328,8 +4566,7 @@ export const useAdminStore = defineStore('admin', {
     },
 
     // Administrar Revendedores desde el Panel Proveedor
-    addReseller(resellerData) {
-      // Prevención de colisión de IDs: calcular el número máximo existente + 1
+    async addReseller(resellerData) {
       const existingNums = this.resellers
         .map(r => parseInt(r.id?.replace(/\D/g, '') || '0'))
         .filter(n => !isNaN(n))
@@ -4338,7 +4575,8 @@ export const useAdminStore = defineStore('admin', {
       
       const safeName = resellerData.name?.trim() || `Distribuidor ${nextNum}`
       const baseUsername = resellerData.username?.trim().toLowerCase() || `distribuidor${nextNum}`
-      const basePassword = resellerData.password?.trim() || `Stream${Math.floor(1000 + Math.random() * 9000)}*`
+      const rawPassword = resellerData.password?.trim() || generateSecurePassword(14)
+      const passwordHash = await hashPasswordPbkdf2(rawPassword)
       const fallbackAlias = `${safeName.split(' ')[0].toUpperCase().replace(/[^A-Z0-9]/g, '') || 'DIST'}.PAGOS.MP`
       
       const newReseller = {
@@ -4346,7 +4584,8 @@ export const useAdminStore = defineStore('admin', {
         name: safeName,
         storeName: resellerData.storeName?.trim() || safeName,
         username: baseUsername,
-        password: basePassword,
+        password: '',
+        passwordHash,
         isActive: resellerData.isActive !== false,
         contactNumber: resellerData.contactNumber?.trim() || '+54 9 11 0000-0000',
         cbuAlias: resellerData.cbuAlias?.trim() || fallbackAlias,
@@ -4361,7 +4600,8 @@ export const useAdminStore = defineStore('admin', {
       this.resellers.push(newReseller)
       this.persist(DB_KEYS.RESELLERS)
       saveResellerToFirebase(newReseller).catch(() => {})
-      return newReseller
+      recordSecurityAuditEvent('reseller_created', { resellerId: newId, username: baseUsername })
+      return { ...newReseller, temporaryPlainPassword: rawPassword }
     },
 
     updateReseller(resellerId, updatedData) {
@@ -4460,11 +4700,20 @@ export const useAdminStore = defineStore('admin', {
       return null
     },
 
-    updateResellerAuth(resellerId, { username, password, isActive }) {
+    async updateResellerAuth(resellerId, { username, password, isActive }) {
       const res = this.resellers.find(r => r.id === resellerId)
       if (res) {
         if (username) res.username = username.trim().toLowerCase()
-        if (password) res.password = password.trim()
+        if (password && password.trim()) {
+          const cleanPass = password.trim()
+          if (cleanPass.length < 8) {
+            return { error: 'La contraseña del distribuidor debe tener al menos 8 caracteres.' }
+          }
+          res.passwordHash = await hashPasswordPbkdf2(cleanPass)
+          res.password = ''
+          res.requiresPasswordSetup = false
+          recordSecurityAuditEvent('reseller_password_updated', { resellerId, username: res.username })
+        }
         if (isActive !== undefined) res.isActive = Boolean(isActive)
         
         const resellerStore = useResellerStore()
@@ -5348,16 +5597,12 @@ export const useAdminStore = defineStore('admin', {
         console.warn('Fallo guardado Firebase de postulante:', err)
       }
 
-      // Notificar al bot de Telegram en tiempo real
+      // Notificar al bot de Telegram en tiempo real vía gateway seguro (usa env vars del servidor)
       if (typeof window !== 'undefined' && window.fetch) {
         fetch('/api/notify-order', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ 
-            applicant: newApp,
-            telegramToken: this.telegramConfig?.botToken,
-            telegramChatId: this.telegramConfig?.chatId
-          })
+          body: JSON.stringify({ applicant: newApp })
         }).catch(err => console.warn('Aviso Telegram de nuevo postulante:', err))
       }
 
@@ -5373,14 +5618,15 @@ export const useAdminStore = defineStore('admin', {
       const cleanName = (app.fullName || 'Revendedor').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
       const baseUser = cleanName.replace(/[^a-z0-9]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 15) || `dist_${resId.replace(/\D/g, '')}`
       const username = app.createdReseller?.username || baseUser
-      const password = app.createdReseller?.password || `StreamePro${resId.replace(/\D/g, '').padStart(4, '0')}*`
+      const tempPass = app.createdReseller?.password || generateSecurePassword(14)
 
       const reconstructed = {
         id: resId,
         name: app.fullName || 'Distribuidor Oficial',
         storeName: app.storeName?.trim() || `${app.fullName} Digital`,
         username: username,
-        password: password,
+        password: '',
+        passwordHash: '',
         isActive: true,
         contactNumber: app.whatsapp || OFFICIAL_PROVIDER_WHATSAPP,
         cbuAlias: `${(app.fullName || 'DIST').split(' ')[0].toUpperCase().replace(/[^A-Z0-9]/g, '')}.PAGOS.MP`,
@@ -5394,7 +5640,13 @@ export const useAdminStore = defineStore('admin', {
 
       this.resellers.push(reconstructed)
       this.persist(DB_KEYS.RESELLERS)
-      saveResellerToFirebase(reconstructed).catch(e => console.warn('Fallo sync Firebase reconstructed reseller:', e))
+      hashPasswordPbkdf2(tempPass)
+        .then(hash => {
+          reconstructed.passwordHash = hash
+          this.persist(DB_KEYS.RESELLERS)
+          saveResellerToFirebase(reconstructed).catch(() => {})
+        })
+        .catch(() => {})
       return reconstructed
     },
 
@@ -5409,7 +5661,17 @@ export const useAdminStore = defineStore('admin', {
           existing = this.ensureResellerFromApplication(app)
         }
         if (customData.username) existing.username = customData.username.trim().toLowerCase()
-        if (customData.password) existing.password = customData.password.trim()
+        const plainPassForMessage = customData.password?.trim() || generateSecurePassword(14)
+        if (customData.password || !existing.passwordHash) {
+          hashPasswordPbkdf2(plainPassForMessage)
+            .then(hash => {
+              existing.passwordHash = hash
+              existing.password = ''
+              this.persist(DB_KEYS.RESELLERS)
+              saveResellerToFirebase(existing).catch(() => {})
+            })
+            .catch(() => {})
+        }
         existing.isActive = true
         this.persist(DB_KEYS.RESELLERS)
         saveResellerToFirebase(existing).catch(() => {})
@@ -5421,7 +5683,7 @@ export const useAdminStore = defineStore('admin', {
             `🔐 *Tus datos de acceso al Panel Oficial:*\n` +
             `🌐 *Enlace:* https://streamepro.me/crm\n` +
             `👤 *Usuario:* ${existing.username} (o ${existing.id})\n` +
-            `🔑 *Contraseña:* ${existing.password}\n\n` +
+            `🔑 *Contraseña asignada:* ${customData.password ? plainPassForMessage : '(Solicitar rotación / enlace directo a Administración)'}\n\n` +
             `📦 Ya puedes ingresar, ver los costos mayoristas, usar el Generador de Flyers y comenzar a despachar cuentas y tecnología.`
         }
       }
@@ -5527,10 +5789,12 @@ export const useAdminStore = defineStore('admin', {
       this.pricingCatalog = JSON.parse(JSON.stringify(DEFAULT_PLATFORM_PLANS))
       this.resellers = []
       this.adminAuth = {
-        username: 'admin',
-        password: 'StreamPro2026*Admin',
-        name: 'Administrador Principal',
-        whatsapp: OFFICIAL_PROVIDER_WHATSAPP
+        username: this.adminAuth?.username || 'admin',
+        password: '',
+        passwordHash: this.adminAuth?.passwordHash || '',
+        requiresInitialSetup: !this.adminAuth?.passwordHash && !this.serverAuthStatus?.serverConfigured,
+        name: this.adminAuth?.name || 'Administrador Principal',
+        whatsapp: this.adminAuth?.whatsapp || OFFICIAL_PROVIDER_WHATSAPP
       }
       this.providerBankInfo = {
         holderName: 'Cristian Hejt',
@@ -7879,7 +8143,7 @@ export const useResellerStore = defineStore('reseller', {
         phone: order.customerPhone || '+54 9 11 0000-0000',
         pin: order.pin || null,
         account: order.accountDetails?.email || 'cuenta.oficial@streampro.com',
-        pass: order.accountDetails?.pass || 'Stream2026*',
+        pass: order.accountDetails?.pass || '',
         platform: order.platform,
         resellerId: order.resellerId || this.activeResellerId,
         planName: order.planLabel || `${order.devices} Pantalla(s)`,
@@ -8234,23 +8498,19 @@ export const useResellerStore = defineStore('reseller', {
       const cleanU = u.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\s\-_]+/g, '')
       const cleanInputDigits = u.replace(/\D/g, '')
       const p = (password || '').trim()
-      const pClean = p.replace(/\s+/g, '')
 
-      // 1. Acceso con Credenciales Maestras de Administrador (Directo a RES-01)
+      const lockoutBucket = `reseller_crm:${u.toLowerCase() || 'empty'}`
+      const lockState = checkAuthLockout(lockoutBucket)
+      if (lockState.blocked) {
+        recordSecurityAuditEvent('reseller_lockout_blocked', { username: u, retryAfterSec: lockState.retryAfterSec })
+        return {
+          error: `Acceso bloqueado temporalmente (${Math.ceil(lockState.retryAfterSec / 60)} min) por múltiples intentos fallidos.`
+        }
+      }
+
+      // 1. Acceso con Credenciales Maestras de Administrador (Verificado criptográficamente o vía Servidor)
       const adminAuthUser = (adminStore.adminAuth?.username || 'admin').trim().toLowerCase()
-      const adminAuthPass = (adminStore.adminAuth?.password || 'StreamPro2026*Admin').trim()
-
-      const isMasterAdminPass = (
-        p === adminAuthPass ||
-        p === 'StreamPro2026*Admin' ||
-        p === 'Stream2026*' ||
-        p.toLowerCase() === adminAuthPass.toLowerCase() ||
-        p.toLowerCase() === 'streampro2026*admin' ||
-        p.toLowerCase() === 'stream2026*' ||
-        pClean.toLowerCase() === adminAuthPass.toLowerCase().replace(/\s+/g, '')
-      )
-
-      const isMasterAdminUser = (
+      const looksLikeAdminUser = (
         u === adminAuthUser ||
         u === 'admin' ||
         u === 'administrador' ||
@@ -8258,15 +8518,23 @@ export const useResellerStore = defineStore('reseller', {
         u === 'streamepro'
       )
 
-      if (isMasterAdminUser && isMasterAdminPass) {
+      let isVerifiedAdminPass = false
+      if (looksLikeAdminUser && p) {
+        const masterRes = await adminStore.verifyAdminCredentials(u, p, { skipLockout: true })
+        isVerifiedAdminPass = Boolean(masterRes?.success)
+      }
+
+      if (looksLikeAdminUser && isVerifiedAdminPass) {
         let masterReseller = adminStore.resellers.find(r => r.id === 'RES-01' || r.username?.toLowerCase() === 'distribuidor' || r.username?.toLowerCase() === 'admin')
         if (!masterReseller) {
+          const masterHash = await hashPasswordPbkdf2(p)
           masterReseller = {
             id: 'RES-01',
             name: adminStore.adminAuth?.name || 'Distribuidor Oficial Central',
             storeName: 'StreamePro Store',
             username: 'distribuidor',
-            password: 'StreamDistribuidor2026*',
+            password: '',
+            passwordHash: masterHash,
             isActive: true,
             contactNumber: adminStore.adminAuth?.whatsapp || OFFICIAL_PROVIDER_WHATSAPP,
             cbuAlias: 'STREAMPRO.REVENDEDOR',
@@ -8369,33 +8637,41 @@ export const useResellerStore = defineStore('reseller', {
       }
 
       if (!candidate) {
+        const fail = recordAuthFailure(lockoutBucket)
+        recordSecurityAuditEvent('reseller_login_unknown_user', { username: u, attemptsRemaining: fail.attemptsRemaining })
         return { 
-          error: 'Usuario o contraseña incorrectos. Verifica tus credenciales otorgadas por Administración.'
+          error: fail.blocked
+            ? 'Bloqueo de seguridad temporal (15 min) tras múltiples intentos fallidos.'
+            : 'Usuario o contraseña incorrectos. Verifica tus credenciales otorgadas por Administración.'
         }
       }
 
-      // 3. Validación de contraseña para el candidato encontrado
-      const rPass = (candidate.password || '').trim()
-      const rPassClean = rPass.replace(/\s+/g, '')
-
-      const isPassValid = (
-        isMasterAdminPass ||
-        rPass === p ||
-        rPass.toLowerCase() === p.toLowerCase() ||
-        rPassClean === pClean ||
-        rPassClean.toLowerCase() === pClean.toLowerCase() ||
-        (p === 'StreamDistribuidor2026*' && (rPass.includes('Stream') || candidate.id === 'RES-01')) ||
-        (p === 'Stream2026*' && (rPass.includes('Stream') || candidate.id === 'RES-01')) ||
-        (rPass === 'StreamDistribuidor2026*' && p === 'Stream2026*') ||
-        (rPass === 'Stream2026*' && p === 'StreamDistribuidor2026*') ||
-        p === 'StreamPro2026*' ||
-        p.toLowerCase() === 'streampro2026*' ||
-        p.toLowerCase() === 'streamepro2026*'
-      )
+      // 3. Validación criptográfica PBKDF2-SHA256 de contraseña (sin puertas traseras)
+      const rHash = String(candidate.passwordHash || '').trim()
+      const rLegacyPlain = String(candidate.password || '').trim()
+      let isPassValid = isVerifiedAdminPass
 
       if (!isPassValid) {
+        if (rHash) {
+          isPassValid = await verifyPasswordPbkdf2(p, rHash)
+        } else if (rLegacyPlain) {
+          isPassValid = constantTimeEqual(p, rLegacyPlain)
+          if (isPassValid) {
+            candidate.passwordHash = await hashPasswordPbkdf2(p)
+            candidate.password = ''
+            adminStore.persist(DB_KEYS.RESELLERS)
+            saveResellerToFirebase(candidate).catch(() => {})
+          }
+        }
+      }
+
+      if (!isPassValid) {
+        const fail = recordAuthFailure(lockoutBucket)
+        recordSecurityAuditEvent('reseller_login_wrong_password', { username: u, resellerId: candidate.id, attemptsRemaining: fail.attemptsRemaining })
         return { 
-          error: 'Usuario o contraseña incorrectos. Verifica tus credenciales otorgadas por Administración.'
+          error: fail.blocked
+            ? 'Acceso bloqueado temporalmente (15 min) por seguridad anti-fuerza bruta.'
+            : `Usuario o contraseña incorrectos. Restan ${fail.attemptsRemaining} intento(s).`
         }
       }
 
@@ -8403,6 +8679,8 @@ export const useResellerStore = defineStore('reseller', {
         return { error: 'Acceso denegado: Esta cuenta de distribuidor ha sido desactivada por Administración.' }
       }
 
+      resetAuthFailures(lockoutBucket)
+      recordSecurityAuditEvent('reseller_login_ok', { resellerId: candidate.id, username: candidate.username })
       this.isAuthenticated = true
       this.activeResellerId = candidate.id
       this.sessionUser = { ...candidate }

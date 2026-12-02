@@ -491,7 +491,9 @@ export function getCleanDatabaseSeed() {
       name: 'Distribuidor Central Oficial',
       storeName: 'StreamePro Digital Store',
       username: 'dist_oficial',
-      password: 'StreamPro2026*Dist',
+      password: '',
+      passwordHash: '',
+      requiresPasswordSetup: true,
       isActive: true,
       contactNumber: '+54 9 291 565-8321',
       cbuAlias: 'STREAMEPRO',
@@ -553,14 +555,29 @@ export function getCleanDatabaseSeed() {
     }
   ]
 
+  const existingAuth = loadDb(DB_KEYS.ADMIN_AUTH, null)
+  const preservedAuth = existingAuth && (existingAuth.passwordHash || existingAuth.username)
+    ? {
+        username: existingAuth.username || 'admin',
+        password: '',
+        passwordHash: existingAuth.passwordHash || '',
+        requiresInitialSetup: !existingAuth.passwordHash,
+        name: existingAuth.name || 'Administrador Principal',
+        whatsapp: existingAuth.whatsapp || '+54 9 291 565-8321',
+        email: existingAuth.email || 'admin@streampro.com'
+      }
+    : {
+        username: 'admin',
+        password: '',
+        passwordHash: '',
+        requiresInitialSetup: true,
+        name: 'Administrador Principal',
+        whatsapp: '+54 9 291 565-8321',
+        email: 'admin@streampro.com'
+      }
+
   return {
-    [DB_KEYS.ADMIN_AUTH]: {
-      username: 'admin',
-      password: 'StreamPro2026*Admin',
-      name: 'Administrador Principal',
-      whatsapp: '+54 9 291 565-8321',
-      email: 'admin@streampro.com'
-    },
+    [DB_KEYS.ADMIN_AUTH]: preservedAuth,
     [DB_KEYS.PRICING_CATALOG]: CLEAN_PRICING_CATALOG,
     [DB_KEYS.INVENTORY]: getCleanStarterInventory(),
     [DB_KEYS.RESELLERS]: starterReseller,
