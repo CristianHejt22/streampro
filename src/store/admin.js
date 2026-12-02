@@ -46,6 +46,7 @@ import {
   computeBundleSignature
 } from '../services/gamingCatalogSync'
 import { applyGamingBatchUpdate } from '../services/gamingListParser'
+import { CANONICAL_GAMING_CATEGORY_ORDER, resolveNormalizedGamingTaxonomy, isTopOrFeaturedBadge } from '../services/gamingTaxonomy'
 import { CLEAN_PRICING_CATALOG, createStarterAccountForPlatform, getCleanStarterInventory, applyPristineDatabase } from '../services/cleanDatabaseSeed'
 import { getFreshOfficialCombos, calculatePackageFromCatalog } from '../services/officialCombosData'
 import { INITIAL_CUSTOMER_REVIEWS, TRUST_METRICS, getFreshCustomerReviews } from '../services/customerReviewsData'
@@ -7860,16 +7861,52 @@ export const useAdminStore = defineStore('admin', {
       if (!this.isGamingCatalogLoaded) {
         await this.loadFullGamingCatalog()
       }
-      if (!this.gamingCategories || !Array.isArray(this.gamingCategories) || this.gamingCategories.length === 0 || !this.gamingCategories.includes('PS3')) {
+      if (!this.gamingCategories || !Array.isArray(this.gamingCategories) || this.gamingCategories.length === 0 || !this.gamingCategories.includes('PS3') || !this.gamingCategories.includes('Xbox')) {
         this.gamingCategories = (gamingCategoriesData && gamingCategoriesData.length > 0) 
           ? gamingCategoriesData 
-          : ['Todas', 'PS5', 'PS4', 'PS3', 'Xbox', 'Nintendo Switch', 'PC', 'Lanzamientos', 'Acción & Aventura', 'Deportes', 'Lucha', 'Rol & Aventura', 'Survival Horror', 'Plataformas', 'Membresías']
+          : [...CANONICAL_GAMING_CATEGORY_ORDER]
         this.persist(DB_KEYS.GAMING_CATEGORIES)
       }
       if (!this.gamingSubcategories || Object.keys(this.gamingSubcategories).length === 0 || !this.gamingSubcategories['PS3']) {
         this.gamingSubcategories = gamingSubcategoriesData || {}
         this.persist(DB_KEYS.GAMING_SUBCATEGORIES)
       }
+    },
+
+    rebuildGamingTaxonomyIndexes() {
+      const catSet = new Set(CANONICAL_GAMING_CATEGORY_ORDER)
+      const subcatsByCat = {}
+      catSet.forEach(c => { subcatsByCat[c] = new Set(['Todas']) })
+
+      ;(this.gamingProducts || []).forEach(game => {
+        if (!game) return
+        const tax = resolveNormalizedGamingTaxonomy(game)
+        const cat = tax.category
+        const sub = tax.subcategory
+        if (cat && !catSet.has(cat)) {
+          catSet.add(cat)
+          subcatsByCat[cat] = new Set(['Todas'])
+        }
+        if (!sub) return
+        subcatsByCat['Todas'].add(sub)
+        if (cat && subcatsByCat[cat]) subcatsByCat[cat].add(sub)
+        const plat = String(game.platform || '')
+        if (plat.includes('PS5')) subcatsByCat['PS5']?.add(sub)
+        if (plat.includes('PS4')) subcatsByCat['PS4']?.add(sub)
+        if (plat.includes('PS3')) subcatsByCat['PS3']?.add(sub)
+        if (plat.toLowerCase().includes('xbox')) subcatsByCat['Xbox']?.add(sub)
+        if (plat.toLowerCase().includes('switch')) subcatsByCat['Nintendo Switch']?.add(sub)
+        if (/\b(pc|steam)\b/i.test(plat)) subcatsByCat['PC']?.add(sub)
+        if (isTopOrFeaturedBadge(game)) subcatsByCat['Lanzamientos']?.add(sub)
+      })
+
+      const formatted = {}
+      for (const [k, s] of Object.entries(subcatsByCat)) {
+        formatted[k] = Array.from(s)
+      }
+      this.gamingCategories = Array.from(catSet)
+      this.gamingSubcategories = formatted
+      this.persist(DB_KEYS.GAMING_CATEGORIES)
     },
 
     updateGamingProductsFromJson(productsList, categoriesList = null, subcategoriesMap = null) {
@@ -7900,7 +7937,11 @@ export const useAdminStore = defineStore('admin', {
         await this.ensureGamingProductsLoaded()
         const scrapeRes = await fetchLiveGamingScrapes(this.gamingProviderSites, onProgress, this.adminSessionToken)
         if (!scrapeRes || !Array.isArray(scrapeRes.batches) || scrapeRes.batches.length === 0) {
-          throw new Error('No se pudo obtener respuesta en vivo de las webs proveedoras. Verifica conexión e intenta nuevamente.')
+          const blockedList = Array.isArray(scrapeRes?.sourcesBlocked) ? scrapeRes.sourcesBlocked : []
+          const msg = blockedList.length > 0
+            ? `Pausa preventiva activa en ${blockedList.join(', ')} (límite anti-bloqueo / timeout). Tus precios actuales siguen guardados sin modificaciones.`
+            : 'No se pudo obtener respuesta en vivo de las webs proveedoras. Verifica conexión e intenta nuevamente.'
+          throw new Error(msg)
         }
 
         const nowIso = new Date().toISOString()
@@ -7931,6 +7972,7 @@ export const useAdminStore = defineStore('admin', {
           sourcesSucceeded: scrapeRes.sourcesSucceeded,
           stats
         })
+        this.rebuildGamingTaxonomyIndexes()
         this.persist(DB_KEYS.GAMING_PRODUCTS)
 
         return {
@@ -7994,6 +8036,7 @@ export const useAdminStore = defineStore('admin', {
           sourcesSucceeded: [siteKey],
           stats
         })
+        this.rebuildGamingTaxonomyIndexes()
         this.persist(DB_KEYS.GAMING_PRODUCTS)
 
         return {

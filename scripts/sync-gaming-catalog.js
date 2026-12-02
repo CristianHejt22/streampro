@@ -17,6 +17,26 @@
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { defaultPoliteScheduler } from './politeScraperClient.js'
+import {
+  CANONICAL_GAMING_CATEGORY_ORDER,
+  ARGPLAY_SCRAPE_CATEGORIES,
+  JDA_SCRAPE_CATEGORIES,
+  TTG_SCRAPE_CATEGORIES,
+  PALEGAMES_SCRAPE_CATEGORIES,
+  FUSION_SCRAPE_CATEGORY_HINTS,
+  decodeHtmlEntities,
+  sanitizeBrokenGamingText,
+  isPhysicalHardwareOrAccessory,
+  getPlatformBucket,
+  supportsSecondary,
+  stripTitleNoiseForMatch,
+  normalizeGameTitleStrict,
+  cleanGameTokens,
+  inferGamingTaxonomy,
+  inferGamingBadge,
+  resolveNormalizedGamingTaxonomy
+} from '../src/services/gamingTaxonomy.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -31,101 +51,18 @@ const TXT_FILE = 'c:/Users/yo/Desktop/juegos.txt.txt'
 
 const FALLBACK_IMAGE = 'https://images.unsplash.com/photo-1606813907291-d86efa9b94db?w=800&auto=format&fit=crop&q=80'
 
+const sanitizeBrokenEncodingTitle = sanitizeBrokenGamingText
+const cleanTitleNormalization = normalizeGameTitleStrict
+const cleanTokens = cleanGameTokens
+const inferTaxonomy = inferGamingTaxonomy
+const inferBadge = inferGamingBadge
+
+function politeFetch(url, options = {}) {
+  return defaultPoliteScheduler.fetch(url, options)
+}
+
 function log(msg) {
   console.log(`[SCRAPER GAMING] ${msg}`)
-}
-
-function decodeHtmlEntities(str) {
-  if (!str) return ''
-  return String(str)
-    .replace(/&#039;|&#39;|&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(dec))
-}
-
-function sanitizeBrokenEncodingTitle(str) {
-  if (!str) return ''
-  return decodeHtmlEntities(str)
-    .replace(/\uFFFD\?/g, '')
-    .replace(/ESPA\uFFFDOI|ESPA\uFFFDOL/gi, 'ESPAÑOL')
-    .replace(/M\uFFFDs/gi, 'Más')
-    .replace(/Ragnar\uFFFDk/gi, 'Ragnarök')
-    .replace(/\uFFFD/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function isPhysicalHardwareOrAccessory(title = '', url = '') {
-  const s = `${title} ${url}`.toLowerCase()
-  return /consolas?-y-accesorios|\/accesorios?\b|joystick|dualsense|dualshock|auricular|headset|cable\s+hdmi|funda\s|protector\s|cargador\s|estaci[oó]n\s+de\s+carga|control\s+inalambrico|microsd|volante\s+g29/i.test(s)
-}
-
-function getPlatformBucket(platform = '', title = '') {
-  const s = `${platform} ${title}`.toLowerCase()
-  if (s.includes('xbox')) return 'xbox'
-  if (s.includes('switch') || s.includes('nintendo')) return 'switch'
-  if (/\b(pc|steam)\b/i.test(s)) return 'pc'
-  if (s.includes('ps3') && !s.includes('ps4') && !s.includes('ps5')) return 'ps3'
-  return 'ps'
-}
-
-function supportsSecondary(platform = '') {
-  return getPlatformBucket(platform) === 'ps'
-}
-
-function stripTitleNoiseForMatch(raw = '') {
-  return sanitizeBrokenEncodingTitle(raw)
-    .replace(/^\s*(?:juego\s+digital|juegos\s+digitales)\s*/i, '')
-    .replace(/\s*\(?(?:primari[oa]|secundari[oa]|cuenta\s+primaria|cuenta\s+secundaria|digital\s+original|original|retro|espanol|latino|subtitulado|combo\s+x\d+)\)?\s*/gi, ' ')
-    .replace(/\s*[-–|]+\s*(?:ps5|ps4|ps3|pc|xbox(?:\s+one|\s+series\s+x\|?s?)?|nintendo\s+switch(?:\s*2)?)\s*$/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function cleanTitleNormalization(raw) {
-  if (!raw) return ''
-  return sanitizeBrokenEncodingTitle(raw)
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[™®©\uFFFD?]/g, '')
-    .replace(/mas alla de gotham/gi, 'beyond gotham')
-    .replace(/\b(ii)\b/gi, '2')
-    .replace(/\b(iii)\b/gi, '3')
-    .replace(/\b(iv)\b/gi, '4')
-    .replace(/\b(v)\b/gi, '5')
-    .replace(/\b(vi)\b/gi, '6')
-    .replace(/grand theft auto\s*(v|5)?/gi, 'gta 5')
-    .replace(/(?:ea\s*sports\s*)?(?:fifa|fc)\s*(\d+)/gi, 'fc$1')
-    .replace(/the\s+last\s+of\s+us\s+part(?:e)?\s*(i|1)\b/gi, 'the last of us 1')
-    .replace(/the\s+last\s+of\s+us\s+part(?:e)?\s*(ii|2)\b/gi, 'the last of us 2')
-    .replace(/\b(ps5|ps4|ps3|nintendo|switch|xbox|one|series|steam|pc|digital|original|cuenta|primaria|primario|secundaria|secundario|edicion|edition|remastered|remake|standard|deluxe|gold|ultimate|complete|definitive|directors?\s*cut|next\s*gea?n|retro|bundle|pack|espanol|latino|subtitulado|gratis)\b/gi, ' ')
-    .replace(/[^a-z0-9]/g, '')
-    .trim()
-}
-
-function cleanTokens(raw) {
-  if (!raw) return []
-  return sanitizeBrokenEncodingTitle(raw)
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[™®©\uFFFD?]/g, '')
-    .replace(/\b(ii)\b/gi, '2')
-    .replace(/\b(iii)\b/gi, '3')
-    .replace(/\b(iv)\b/gi, '4')
-    .replace(/\b(v)\b/gi, '5')
-    .replace(/\b(vi)\b/gi, '6')
-    .replace(/grand theft auto/gi, 'gta')
-    .replace(/(?:ea\s*sports\s*)?(?:fifa|fc)\s*(\d+)/gi, 'fc$1')
-    .replace(/\b(ps5|ps4|ps3|nintendo|switch|xbox|one|series|steam|pc|digital|original|cuenta|primaria|primario|secundaria|secundario|edicion|edition|remastered|remake|standard|deluxe|gold|ultimate|complete|definitive|directors?\s*cut|next\s*gea?n|retro|bundle|pack|espanol|latino|subtitulado)\b/gi, ' ')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter(t => t.length >= 2)
 }
 
 function parseArsPrice(str) {
@@ -148,73 +85,32 @@ function parseJdaPrice(str) {
   return parseArsPrice(cleaned)
 }
 
-function inferTaxonomy(title, platform = '') {
-  const t = `${title} ${platform}`.toLowerCase()
-  let category = 'Acción & Aventura'
-  let subcategory = 'Aventura Cinematográfica'
-
-  if (t.includes('xbox')) {
-    return { category: 'Xbox', subcategory: t.includes('series') ? 'Xbox Series X|S' : 'Xbox One' }
-  }
-  if (t.includes('switch') || t.includes('nintendo')) {
-    return { category: 'Nintendo Switch', subcategory: t.includes('switch 2') ? 'Nintendo Switch 2' : 'Nintendo Switch' }
-  }
-  if (/\b(pc|steam)\b/i.test(t) && !t.includes('ps4') && !t.includes('ps5')) {
-    return { category: 'PC', subcategory: 'PC / Steam Digital' }
+function extractWcPrices(prices = {}, platform = '', attributes = []) {
+  const minor = Number(prices?.currency_minor_unit ?? 2)
+  const scale = 10 ** minor
+  const toArs = (raw) => {
+    const n = Number(raw || 0)
+    return n > 0 ? Math.round(n / scale) : 0
   }
 
-  if (t.includes('ps plus') || t.includes('playstation plus') || t.includes('membres') || t.includes('gift card') || t.includes('suscripcion') || /\bpsn\b/.test(t) || t.includes('game pass')) {
-    category = 'Membresías'
-    if (t.includes('deluxe')) subcategory = 'PlayStation Plus Deluxe'
-    else if (t.includes('extra')) subcategory = 'PlayStation Plus Extra'
-    else if (t.includes('essential')) subcategory = 'PlayStation Plus Essential'
-    else subcategory = 'Suscripciones & Tarjetas'
-  } else if (t.includes('fc 2') || t.includes('fifa') || t.includes('pes') || t.includes('turismo') || t.includes('nba') || t.includes('f1') || t.includes('wwe') || t.includes('madden') || t.includes('deporte') || t.includes('racing') || t.includes('rally') || t.includes('forza') || t.includes('motogp') || t.includes('mx vs atv') || t.includes('wrc') || t.includes('need for speed')) {
-    category = 'Deportes'
-    if (t.includes('fc') || t.includes('fifa') || t.includes('pes') || t.includes('tsubasa')) subcategory = 'Fútbol (FC / FIFA)'
-    else if (t.includes('turismo') || t.includes('f1') || t.includes('carrera') || t.includes('racing') || t.includes('rally') || t.includes('wrc') || t.includes('motogp') || t.includes('need for speed')) subcategory = 'Carreras & Conducción'
-    else subcategory = 'Básquet & Otros Deportes'
-  } else if (t.includes('kombat') || t.includes('dragon ball') || t.includes('sparking') || t.includes('tekken') || t.includes('street fighter') || t.includes('naruto') || t.includes('lucha') || t.includes('fight') || t.includes('budokai') || t.includes('guilty') || t.includes('ufc') || t.includes('king of fighters')) {
-    category = 'Lucha'
-    if (t.includes('dragon ball') || t.includes('naruto') || t.includes('sparking') || t.includes('anime')) subcategory = 'Anime Fighting'
-    else if (t.includes('kombat')) subcategory = 'Torneo & Mortal Kombat'
-    else subcategory = 'Combate 3D'
-  } else if (t.includes('resident evil') || t.includes('silent hill') || t.includes('dead space') || t.includes('alan wake') || t.includes('terror') || t.includes('horror') || t.includes('outlast') || t.includes('evil within') || t.includes('dead island') || t.includes('dayz') || t.includes('the forest') || t.includes('quarry') || t.includes('dying light')) {
-    category = 'Survival Horror'
-    if (t.includes('silent hill') || t.includes('alan wake') || t.includes('evil within')) subcategory = 'Terror Psicológico'
-    else if (t.includes('resident evil') || t.includes('dead space') || t.includes('dead island') || t.includes('dayz') || t.includes('dying light')) subcategory = 'Zombies & Survival'
-    else subcategory = 'Misterio & Terror'
-  } else if (t.includes('elden ring') || t.includes('hogwarts') || t.includes('wukong') || t.includes('cyberpunk') || t.includes('witcher') || t.includes('souls') || t.includes('final fantasy') || t.includes('baldurs') || t.includes('dune') || t.includes('skyrim') || t.includes('diablo') || t.includes('dragon age') || t.includes('blasphemous') || t.includes('persona ') || t.includes('expedition 33')) {
-    category = 'Rol & Aventura'
-    if (t.includes('elden ring') || t.includes('souls') || t.includes('wukong') || t.includes('blasphemous')) subcategory = 'Fantasía Oscura & Souls'
-    else if (t.includes('cyberpunk') || t.includes('dune') || t.includes('starfield')) subcategory = 'Sci-Fi RPG'
-    else subcategory = 'Mundos de Fantasía'
-  } else if (t.includes('astro bot') || t.includes('crash') || t.includes('mario') || t.includes('sonic') || t.includes('minecraft') || t.includes('lego') || t.includes('rayman') || t.includes('sackboy') || t.includes('ratchet') || t.includes('overcooked') || t.includes('little nightmares') || t.includes('it takes two') || t.includes('split fiction')) {
-    category = 'Plataformas'
-    if (t.includes('lego')) subcategory = 'Lego & Animación'
-    else if (t.includes('minecraft') || t.includes('overcooked') || t.includes('it takes two') || t.includes('split fiction')) subcategory = 'Familiar & Coop'
-    else subcategory = 'Aventuras 3D'
-  } else {
-    category = 'Acción & Aventura'
-    if (t.includes('gta') || t.includes('grand theft auto') || t.includes('red dead') || t.includes('mafia') || t.includes('yakuza') || t.includes('judgment') || t.includes('far cry') || t.includes('just cause')) subcategory = 'Mundo Abierto'
-    else if (t.includes('call of duty') || t.includes('battlefield') || t.includes('ghost recon') || t.includes('wolfenstein') || t.includes('doom') || t.includes('arma') || t.includes('sniper') || t.includes('helldivers')) subcategory = 'Shooters & Bélico'
-    else if (t.includes('spider-man') || t.includes('batman') || t.includes('wolverine') || t.includes('marvel')) subcategory = 'Superhéroes'
-    else if (t.includes('god of war') || t.includes('last of us') || t.includes('death stranding') || t.includes('assassin') || t.includes('007') || t.includes('hitman') || t.includes('metal gear') || t.includes('pragmata') || t.includes('crimson desert')) subcategory = 'Aventura Cinematográfica'
-    else subcategory = 'Acción General'
+  const single = toArs(prices?.price)
+  const minAmt = toArs(prices?.price_range?.min_amount)
+  const maxAmt = toArs(prices?.price_range?.max_amount)
+  const allowSec = supportsSecondary(platform)
+
+  const termsText = (attributes || [])
+    .flatMap(a => a.terms || [])
+    .map(t => String(t.name || t.slug || '').toLowerCase())
+    .join(' ')
+
+  if (maxAmt > minAmt && minAmt > 100 && allowSec) {
+    return { costPrimary: maxAmt, costSecondary: minAmt }
   }
-
-  return { category, subcategory }
-}
-
-function inferBadge(cleanTitle, platform = '') {
-  const t = cleanTitle.toLowerCase()
-  if (t.includes('fc 27') || t.includes('fc 26') || t.includes('fc 25') || t.includes('gta 5') || t.includes('gta v') || t.includes('wukong') || t.includes('black ops')) return '⚽ MÁS VENDIDO'
-  if (t.includes('astro bot') || t.includes('elden ring') || t.includes('god of war') || t.includes('last of us') || t.includes('silent hill 2') || t.includes('expedition 33')) return '🏆 JUEGO DEL AÑO'
-  if (t.includes('007') || t.includes('death stranding 2') || t.includes('wolverine') || t.includes('silent hill f') || t.includes('gta 6') || t.includes('pragmata') || t.includes('resident evil 9') || t.includes('resident evil requiem')) return '🔥 LANZAMIENTO'
-  if (String(platform).includes('Xbox')) return '💚 XBOX OFICIAL'
-  if (String(platform).includes('Switch')) return '❤️ NINTENDO OFICIAL'
-  if (String(platform).includes('PC')) return '🖥️ PC DIGITAL'
-  return '⭐️ PLAYSTATION OFICIAL'
+  if (single > 100 && allowSec && termsText.includes('secund') && !termsText.includes('primar')) {
+    return { costPrimary: 0, costSecondary: single }
+  }
+  const bestPrimary = maxAmt || single
+  return { costPrimary: bestPrimary, costSecondary: 0 }
 }
 
 async function runPool(items, concurrency, fn) {
@@ -238,11 +134,12 @@ async function runPool(items, concurrency, fn) {
  * 1. Digital Games Shop — 14.200+ juegos PS5 / PS4 / PS3 + Vulcan CDN PS Store
  */
 async function scrapeDigitalGamesShop() {
-  log('Descargando catálogo completo de Digital Games Shop...')
+  log('Descargando catálogo completo de Digital Games Shop (modo no invasivo)...')
   try {
-    const res = await fetch('https://digitalgamesshop.ar/catalog-snapshot.js', {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-      signal: AbortSignal.timeout(25000)
+    const res = await politeFetch('https://digitalgamesshop.ar/catalog-snapshot.js', {
+      minDelayMs: 500,
+      timeoutMs: 25000,
+      useConditionalCache: true
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const jsText = await res.text()
@@ -279,7 +176,7 @@ async function scrapeDigitalGamesShop() {
         psImageMap.set(norm, officialPsImage)
       }
 
-      const allowSec = supportsSecondary(platform)
+      const allowSec = supportsSecondary(platform, title)
       const costSecondary = allowSec ? (rawSec > 0 ? rawSec : Math.round(costPrimary * 0.55)) : 0
 
       psCatalog.push({
@@ -303,20 +200,16 @@ async function scrapeDigitalGamesShop() {
 }
 
 /**
- * 2. Argentina Play — Paginación paralela TiendaNube (?results_only=true&limit=48)
+ * 2. Argentina Play — Paginación secuencial no invasiva TiendaNube (?results_only=true&limit=48)
  */
-async function scrapeArgentinaPlay() {
-  log('Scrapeando catálogo completo de Argentina Play (PS5/PS4/PS3/PC/Plus/Preventas)...')
-  const categories = [
-    { slug: 'juegos-digitales-ps5', platform: 'PS5' },
-    { slug: 'juegos-digitales-ps4', platform: 'PS4' },
-    { slug: 'juegos-digitales-ps3', platform: 'PS3' },
-    { slug: 'juegos-pc', platform: 'PC' },
-    { slug: 'ps-plus', platform: 'PS4 / PS5' },
-    { slug: 'preventas', platform: 'PS5' }
-  ]
+async function scrapeArgentinaPlay({ catFilter = null } = {}) {
+  log(`Scrapeando Argentina Play de forma no invasiva (cat=${catFilter || 'ALL'})...`)
+  const categories = catFilter
+    ? ARGPLAY_SCRAPE_CATEGORIES.filter(c => c.slug === catFilter)
+    : ARGPLAY_SCRAPE_CATEGORIES
 
   const mergedByKey = new Map()
+  let blockedHttpStatus = 0
 
   const parseArgPlayPage = (html, cat) => {
     const blocks = html.split('js-item-product')
@@ -332,13 +225,13 @@ async function scrapeArgentinaPlay() {
       if (i === 1) pageSig = href
 
       const rawTitle = sanitizeBrokenEncodingTitle(
-        b.match(/js-item-name[^>]*>([\s\S]*?)<\/div>/i)?.[1]?.replace(/<[^>]+>/g, '')
+        b.match(/js-item-name[^>]*>([\s\S]*?)<\/(?:div|span|a)>/i)?.[1]?.replace(/<[^>]+>/g, '')
         || b.match(/title="([^"]+)"/i)?.[1]
         || ''
       )
       if (!rawTitle || isPhysicalHardwareOrAccessory(rawTitle, href)) continue
 
-      const priceStr = b.match(/js-price-display[^>]*>([\s\S]*?)<\/span>/i)?.[1]
+      const priceStr = b.match(/js-price-display[^>]*>([\s\S]*?)<\/(?:span|div)>/i)?.[1]
         || b.match(/\$[\d.]+(?:,\d{2})?/)?.[0]
         || ''
       const price = parseArsPrice(priceStr)
@@ -346,6 +239,7 @@ async function scrapeArgentinaPlay() {
 
       let img = b.match(/data-srcset="([^",\s]+)/i)?.[1]
         || b.match(/srcset="([^",\s]+)/i)?.[1]
+        || b.match(/data-src="([^"]+)"/i)?.[1]
         || b.match(/src="(https?:\/\/[^"]+|\/\/acdn[^"]+)"/i)?.[1]
         || ''
       if (img.startsWith('//')) img = `https:${img}`
@@ -355,42 +249,40 @@ async function scrapeArgentinaPlay() {
       const norm = cleanTitleNormalization(cleanDisplayTitle)
       if (!norm) continue
 
-      extracted.push({ rawTitle, cleanDisplayTitle, norm, href, img, price, isSecondary, platform: cat.platform })
+      extracted.push({
+        rawTitle,
+        cleanDisplayTitle,
+        norm,
+        href,
+        img,
+        price,
+        isSecondary,
+        platform: cat.platform,
+        storeHints: [cat.slug, cat.categoryHint || ''].filter(Boolean)
+      })
     }
     return { pageSig, items: extracted }
   }
 
-  await Promise.all(categories.map(async (cat) => {
+  for (const cat of categories) {
+    if (defaultPoliteScheduler.isCircuitOpen('https://www.argentinaplay.com.ar/')) break
     let prevSig = ''
-    let batchStart = 1
-    while (batchStart <= 65) {
-      const pageNums = []
-      for (let p = batchStart; p < batchStart + 5 && p <= 65; p++) pageNums.push(p)
-
-      const batchResults = await Promise.all(pageNums.map(async (page) => {
-        const url = `https://www.argentinaplay.com.ar/${cat.slug}/page/${page}/?results_only=true&limit=48`
-        try {
-          const res = await fetch(url, {
-            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-            signal: AbortSignal.timeout(12000)
-          })
-          if (!res.ok) return { page, stop: true, pageSig: '', items: [] }
-          const html = await res.text()
-          return { page, stop: false, ...parseArgPlayPage(html, cat) }
-        } catch (e) {
-          log(`Fallo parcial Argentina Play (${cat.slug} p${page}): ${e.message}`)
-          return { page, stop: true, pageSig: '', items: [] }
-        }
-      }))
-
-      let shouldStop = false
-      for (const pageRes of batchResults) {
-        if (pageRes.stop || !pageRes.pageSig || pageRes.pageSig === prevSig || pageRes.items.length === 0) {
-          shouldStop = true
+    for (let page = 1; page <= 40; page++) {
+      const url = `https://www.argentinaplay.com.ar/${cat.slug}/page/${page}/?results_only=true&limit=48`
+      try {
+        const res = await politeFetch(url, { minDelayMs: 480, jitterMs: 140, timeoutMs: 12000 })
+        if (!res.ok) {
+          if (res.status === 403 || res.status === 429 || res.status === 503 || res.circuitOpen) {
+            blockedHttpStatus = res.status || 429
+          }
           break
         }
-        prevSig = pageRes.pageSig
-        pageRes.items.forEach(item => {
+        const html = await res.text()
+        const parsed = parseArgPlayPage(html, cat)
+        if (!parsed.pageSig || parsed.pageSig === prevSig || parsed.items.length === 0) break
+        prevSig = parsed.pageSig
+
+        parsed.items.forEach(item => {
           const bucket = getPlatformBucket(item.platform, item.cleanDisplayTitle)
           const key = `${bucket}::${item.norm}`
           const existing = mergedByKey.get(key) || {
@@ -399,12 +291,13 @@ async function scrapeArgentinaPlay() {
             norm: item.norm,
             bucket,
             platform: item.platform,
+            storeHints: item.storeHints,
             costPrimary: 0,
             costSecondary: 0,
             url: item.href,
             image: item.img
           }
-          if (item.isSecondary && supportsSecondary(item.platform)) {
+          if (item.isSecondary && supportsSecondary(item.platform, item.cleanDisplayTitle)) {
             existing.costSecondary = Math.max(existing.costSecondary || 0, item.price)
           } else {
             existing.costPrimary = Math.max(existing.costPrimary || 0, item.price)
@@ -413,41 +306,43 @@ async function scrapeArgentinaPlay() {
           }
           mergedByKey.set(key, existing)
         })
+      } catch (e) {
+        log(`Fallo suave Argentina Play (${cat.slug} p${page}): ${e.message}`)
+        break
       }
-      if (shouldStop) break
-      batchStart += 5
     }
-  }))
+  }
 
   const results = Array.from(mergedByKey.values()).filter(x => x.costPrimary > 0 || x.costSecondary > 0)
+  results._blockedHttpStatus = results.length === 0 ? blockedHttpStatus : 0
   log(`✓ Argentina Play: ${results.length} títulos consolidados (Primaria/Secundaria)`)
   return results
 }
 
 /**
- * 3. Juegos Digitales Argentina — Paginación completa o segmentada por categoría/offset
+ * 3. Juegos Digitales Argentina — Paginación secuencial no invasiva con circuit breaker anti-bloqueo
  */
-async function scrapeJuegosDigitalesArgentina({ catFilter = null, pageStart = 0, pageLimit = 0, concurrency = 10 } = {}) {
-  log(`Scrapeando Juegos Digitales Argentina (cat=${catFilter || 'ALL'}, start=${pageStart}, limit=${pageLimit || 'ALL'})...`)
-  const allCategories = [
+async function scrapeJuegosDigitalesArgentina({ catFilter = null, pageStart = 0, pageLimit = 0 } = {}) {
+  log(`Scrapeando JDA de forma no invasiva (cat=${catFilter || 'ALL'}, start=${pageStart}, limit=${pageLimit || 'ALL'})...`)
+  const categoryMeta = [
     { slug: 'juegos-digitales-ps5', platform: 'PS5' },
     { slug: 'juegos-digitales-ps4', platform: 'PS4' },
     { slug: 'juegos-digitales-ps3', platform: 'PS3' },
     { slug: 'nintendo-switch', platform: 'Nintendo Switch' },
     { slug: 'nintendo-switch-2', platform: 'Nintendo Switch 2' },
     { slug: 'xbox', platform: 'Xbox' },
-    { slug: 'membresias', platform: 'PS4 / PS5' }
+    { slug: 'membresias', platform: 'PS4 / PS5', categoryHint: 'Membresías' }
   ]
 
   const categories = catFilter
-    ? allCategories.filter(c => c.slug === catFilter)
-    : allCategories
+    ? categoryMeta.filter(c => c.slug === catFilter)
+    : categoryMeta
 
   const mergedByKey = new Map()
   let totalPagesAvailable = 0
   let blockedHttpStatus = 0
 
-  const parseJdaPageHtml = (html, defaultPlatform) => {
+  const parseJdaPageHtml = (html, cat) => {
     const blocks = html.split(/<div[^>]*class="[^"]*\bproduct-col\b[^"]*"/i)
     const extracted = []
     for (let i = 1; i < blocks.length; i++) {
@@ -465,7 +360,7 @@ async function scrapeJuegosDigitalesArgentina({ catFilter = null, pageStart = 0,
         || ''
       const img = imgRaw.startsWith('http') ? imgRaw : (imgRaw ? `https://juegosdigitalesargentina.com/${imgRaw.replace(/^\/+/, '')}` : '')
 
-      let platform = defaultPlatform
+      let platform = cat.platform
       if (/switch\s*2/i.test(rawTitle)) platform = 'Nintendo Switch 2'
       else if (/xbox/i.test(rawTitle)) platform = 'Xbox'
 
@@ -474,7 +369,16 @@ async function scrapeJuegosDigitalesArgentina({ catFilter = null, pageStart = 0,
       const norm = cleanTitleNormalization(cleanTitle)
       if (!norm) continue
 
-      extracted.push({ title: cleanTitle, norm, platform, price, isSec, url, img })
+      extracted.push({
+        title: cleanTitle,
+        norm,
+        platform,
+        price,
+        isSec,
+        url,
+        img,
+        storeHints: [cat.slug, cat.categoryHint || ''].filter(Boolean)
+      })
     }
     return extracted
   }
@@ -488,12 +392,13 @@ async function scrapeJuegosDigitalesArgentina({ catFilter = null, pageStart = 0,
       norm: item.norm,
       bucket,
       platform: item.platform,
+      storeHints: item.storeHints,
       costPrimary: 0,
       costSecondary: 0,
       url: item.url,
       image: item.img
     }
-    if (item.isSec && supportsSecondary(item.platform)) {
+    if (item.isSec && supportsSecondary(item.platform, item.title)) {
       existing.costSecondary = Math.max(existing.costSecondary || 0, item.price)
     } else {
       existing.costPrimary = Math.max(existing.costPrimary || 0, item.price)
@@ -502,30 +407,28 @@ async function scrapeJuegosDigitalesArgentina({ catFilter = null, pageStart = 0,
     mergedByKey.set(key, existing)
   }
 
-  await Promise.all(categories.map(async (cat) => {
+  for (const cat of categories) {
+    if (defaultPoliteScheduler.isCircuitOpen('https://juegosdigitalesargentina.com/')) {
+      blockedHttpStatus = defaultPoliteScheduler.getBlockedStatus('https://juegosdigitalesargentina.com/') || 504
+      break
+    }
     try {
       const baseUrl = `https://juegosdigitalesargentina.com/categorias/${cat.slug}`
-      const res0 = await fetch(baseUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-          'Accept-Language': 'es-AR,es;q=0.9,en;q=0.8'
-        },
-        signal: AbortSignal.timeout(12000)
-      })
+      const res0 = await politeFetch(baseUrl, { minDelayMs: 700, jitterMs: 250, timeoutMs: 12000 })
       if (!res0.ok) {
-        if (res0.status === 403 || res0.status === 503 || res0.status === 429) {
-          blockedHttpStatus = res0.status
+        if (res0.status === 403 || res0.status === 503 || res0.status === 429 || res0.circuitOpen) {
+          blockedHttpStatus = res0.status || 429
+          break
         }
-        return
+        continue
       }
       const html0 = await res0.text()
       if (!html0.includes('product-col') && /Just a moment|cf-browser-verification|Attention Required|Cloudflare/i.test(html0)) {
         blockedHttpStatus = 403
-        return
+        break
       }
       if (pageStart === 0) {
-        parseJdaPageHtml(html0, cat.platform).forEach(upsertJda)
+        parseJdaPageHtml(html0, cat).forEach(upsertJda)
       }
 
       const offsets = [...html0.matchAll(new RegExp(`/categorias/${cat.slug}/(\\d+)`, 'gi'))].map(m => Number(m[1]))
@@ -536,38 +439,48 @@ async function scrapeJuegosDigitalesArgentina({ catFilter = null, pageStart = 0,
       }
       totalPagesAvailable += allOffsets.length
 
-      let targetOffsets = allOffsets.slice(1) // page 0 already parsed if pageStart === 0
+      let targetOffsets = allOffsets.slice(1)
       if (pageLimit > 0) {
         const end = pageStart + pageLimit
         targetOffsets = allOffsets.slice(Math.max(1, pageStart), end)
       }
 
-      await runPool(targetOffsets, concurrency, async (off) => {
-        const res = await fetch(`${baseUrl}/${off}`, {
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-          signal: AbortSignal.timeout(10000)
-        })
-        if (!res.ok) return
+      for (const off of targetOffsets) {
+        if (defaultPoliteScheduler.isCircuitOpen('https://juegosdigitalesargentina.com/')) {
+          blockedHttpStatus = defaultPoliteScheduler.getBlockedStatus('https://juegosdigitalesargentina.com/') || 504
+          break
+        }
+        const res = await politeFetch(`${baseUrl}/${off}`, { minDelayMs: 680, jitterMs: 220, timeoutMs: 11000 })
+        if (!res.ok) {
+          if (res.status === 403 || res.status === 429 || res.status === 503 || res.circuitOpen) {
+            blockedHttpStatus = res.status || 429
+          }
+          break
+        }
         const html = await res.text()
-        parseJdaPageHtml(html, cat.platform).forEach(upsertJda)
-      })
+        parseJdaPageHtml(html, cat).forEach(upsertJda)
+      }
     } catch (e) {
-      log(`Fallo parcial JDA (${cat.slug}): ${e.message}`)
+      log(`Fallo suave JDA (${cat.slug}): ${e.message}`)
+      if (defaultPoliteScheduler.isCircuitOpen('https://juegosdigitalesargentina.com/')) {
+        blockedHttpStatus = defaultPoliteScheduler.getBlockedStatus('https://juegosdigitalesargentina.com/') || 504
+        break
+      }
     }
-  }))
+  }
 
   const results = Array.from(mergedByKey.values()).filter(x => x.costPrimary > 0 || x.costSecondary > 0)
-  log(`✓ Juegos Digitales Argentina: ${results.length} títulos extraídos (${totalPagesAvailable} pág. totales${blockedHttpStatus ? `, bloqueado HTTP ${blockedHttpStatus}` : ''})`)
+  log(`✓ Juegos Digitales Argentina: ${results.length} títulos extraídos (${totalPagesAvailable} pág. totales${blockedHttpStatus ? `, pausa protección HTTP ${blockedHttpStatus}` : ''})`)
   results._totalPagesAvailable = totalPagesAvailable
   results._blockedHttpStatus = results.length === 0 ? blockedHttpStatus : 0
   return results
 }
 
 /**
- * 4. Tu Tienda Gamer — API JSON paralela /v4/product/category (con Cookie + CSRF)
+ * 4. Tu Tienda Gamer — Paginación secuencial 1-a-1 /v4/product/category (con Cookie + CSRF, incluye ps-plus)
  */
 async function scrapeTuTiendaGamer({ catFilter = null } = {}) {
-  log(`Scrapeando catálogo de Tu Tienda Gamer vía API JSON (cat=${catFilter || 'ALL'})...`)
+  log(`Scrapeando Tu Tienda Gamer de forma no invasiva (cat=${catFilter || 'ALL'})...`)
   const allCategories = [
     { slug: 'juegos-ps5', platform: 'PS5' },
     { slug: 'juegos-ps4', platform: 'PS4' },
@@ -575,141 +488,144 @@ async function scrapeTuTiendaGamer({ catFilter = null } = {}) {
     { slug: 'juegos-xbox', platform: 'Xbox' },
     { slug: 'xbox-series-x-s', platform: 'Xbox Series X|S' },
     { slug: 'juegos-pc', platform: 'PC' },
-    { slug: 'nintendo-switch', platform: 'Nintendo Switch' }
+    { slug: 'nintendo-switch', platform: 'Nintendo Switch' },
+    { slug: 'ps-plus', platform: 'PS4 / PS5', categoryHint: 'Membresías' }
   ]
   const baseCategories = catFilter
     ? allCategories.filter(c => c.slug === catFilter)
     : allCategories
 
   const gamesMap = new Map()
+  let blockedHttpStatus = 0
 
-  await Promise.all(baseCategories.map(async (cat) => {
+  for (const cat of baseCategories) {
+    if (defaultPoliteScheduler.isCircuitOpen('https://tutiendagamer.com.ar/')) {
+      blockedHttpStatus = defaultPoliteScheduler.getBlockedStatus('https://tutiendagamer.com.ar/') || 429
+      break
+    }
     const catUrl = `https://tutiendagamer.com.ar/${cat.slug}`
     try {
-      const res1 = await fetch(catUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-        signal: AbortSignal.timeout(12000)
-      })
-      if (!res1.ok) return
-      const setCookies = typeof res1.headers.getSetCookie === 'function' ? res1.headers.getSetCookie() : []
+      const res1 = await politeFetch(catUrl, { minDelayMs: 550, jitterMs: 180, timeoutMs: 12000 })
+      if (!res1.ok) {
+        if (res1.status === 403 || res1.status === 429 || res1.status === 503 || res1.circuitOpen) {
+          blockedHttpStatus = res1.status || 429
+          break
+        }
+        continue
+      }
+      const setCookies = typeof res1.headers?.getSetCookie === 'function' ? res1.headers.getSetCookie() : []
       const cookieHeader = setCookies.map(c => c.split(';')[0]).join('; ')
       const html = await res1.text()
       const csrf = html.match(/name="csrf-token"\s+content="([^"]+)"/i)?.[1]
         || html.match(/csrf_token\s*=\s*['"]([^'"]+)['"]/i)?.[1]
         || ''
       const idsMatch = html.match(/var\s+ids\s*=\s*(\[[^\]]+\])/i)?.[1]
-      if (!idsMatch) return
+      if (!idsMatch) continue
       const idsArr = JSON.parse(idsMatch)
       const qs = idsArr.map(id => `filter_categories[]=${id}`).join('&')
 
-      let page = 0
-      while (page < 80) {
-        const pageBatch = [page, page + 1, page + 2, page + 3, page + 4, page + 5, page + 6, page + 7]
-        const responses = await Promise.all(pageBatch.map(async (pNum) => {
-          try {
-            const apiRes = await fetch(`https://tutiendagamer.com.ar/v4/product/category?filter_page=${pNum}&filter_order=4&${qs}`, {
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRF-TOKEN': csrf,
-                'Cookie': cookieHeader,
-                'Referer': catUrl
-              },
-              signal: AbortSignal.timeout(12000)
-            })
-            if (!apiRes.ok) return []
-            const payload = await apiRes.json()
-            return Array.isArray(payload?.data) ? payload.data : []
-          } catch {
-            return []
+      for (let pNum = 0; pNum < 80; pNum++) {
+        if (defaultPoliteScheduler.isCircuitOpen('https://tutiendagamer.com.ar/')) break
+        const apiRes = await politeFetch(`https://tutiendagamer.com.ar/v4/product/category?filter_page=${pNum}&filter_order=4&${qs}`, {
+          minDelayMs: 480,
+          jitterMs: 140,
+          timeoutMs: 12000,
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRF-TOKEN': csrf,
+            'Cookie': cookieHeader,
+            'Referer': catUrl
           }
-        }))
-
-        let stopCat = false
-        for (const items of responses) {
-          if (!items.length) {
-            stopCat = true
-            break
-          }
-          items.forEach(item => {
-            if (item.p_desactivado) return
-            const rawTitle = sanitizeBrokenEncodingTitle(item.p_nombre || '')
-            const slug = String(item.p_link || '').trim()
-            const prodUrl = slug ? `https://tutiendagamer.com.ar/${cat.slug}/${slug}` : catUrl
-            if (!rawTitle || isPhysicalHardwareOrAccessory(rawTitle, prodUrl)) return
-
-            let pricePrimary = (item.p_oferta === 1 && Number(item.p_precio_oferta) > 0)
-              ? Number(item.p_precio_oferta)
-              : Number(item.p_precio || 0)
-            let priceSecondary = 0
-
-            if (Array.isArray(item.stock)) {
-              item.stock.forEach(s => {
-                const sPrice = (s.s_oferta === 1 && Number(s.s_precio_oferta) > 0) ? Number(s.s_precio_oferta) : Number(s.s_precio || 0)
-                const attrStr = JSON.stringify(s.valoratributo || '').toLowerCase()
-                if (sPrice > 100 && attrStr.includes('secundar') && supportsSecondary(cat.platform)) {
-                  priceSecondary = priceSecondary ? Math.min(priceSecondary, sPrice) : sPrice
-                } else if (sPrice > 100 && attrStr.includes('primar')) {
-                  pricePrimary = sPrice
-                }
-              })
-            }
-
-            if (pricePrimary <= 100) return
-
-            const imgPath = item.imagenes?.[0]?.i_link || ''
-            const img = imgPath
-              ? (imgPath.startsWith('http') ? imgPath : `https://d22fxaf9t8d39k.cloudfront.net/${imgPath}`)
-              : ''
-
-            const cleanTitle = stripTitleNoiseForMatch(rawTitle) || rawTitle
-            const norm = cleanTitleNormalization(cleanTitle)
-            if (!norm) return
-            const bucket = getPlatformBucket(cat.platform, cleanTitle)
-            const mapKey = `${bucket}::${norm}`
-
-            if (!gamesMap.has(mapKey)) {
-              gamesMap.set(mapKey, {
-                source: 'tutiendagamer',
-                title: cleanTitle,
-                norm,
-                bucket,
-                platform: cat.platform,
-                costPrimary: pricePrimary,
-                costSecondary: priceSecondary,
-                url: prodUrl,
-                image: img
-              })
-            }
-          })
+        })
+        if (!apiRes.ok) {
+          if (apiRes.status === 403 || apiRes.status === 429 || apiRes.circuitOpen) blockedHttpStatus = apiRes.status || 429
+          break
         }
-        if (stopCat) break
-        page += 8
+        const payload = await apiRes.json().catch(() => null)
+        const items = Array.isArray(payload?.data) ? payload.data : []
+        if (items.length === 0) break
+
+        items.forEach(item => {
+          if (item.p_desactivado) return
+          const rawTitle = sanitizeBrokenEncodingTitle(item.p_nombre || '')
+          const slug = String(item.p_link || '').trim()
+          const prodUrl = slug ? `https://tutiendagamer.com.ar/${cat.slug}/${slug}` : catUrl
+          if (!rawTitle || isPhysicalHardwareOrAccessory(rawTitle, prodUrl)) return
+
+          let pricePrimary = (item.p_oferta === 1 && Number(item.p_precio_oferta) > 0)
+            ? Number(item.p_precio_oferta)
+            : Number(item.p_precio || 0)
+          let priceSecondary = 0
+
+          if (Array.isArray(item.stock)) {
+            item.stock.forEach(s => {
+              const sPrice = (s.s_oferta === 1 && Number(s.s_precio_oferta) > 0) ? Number(s.s_precio_oferta) : Number(s.s_precio || 0)
+              const attrStr = JSON.stringify(s.valoratributo || '').toLowerCase()
+              if (sPrice > 100 && attrStr.includes('secundar') && supportsSecondary(cat.platform, rawTitle)) {
+                priceSecondary = priceSecondary ? Math.min(priceSecondary, sPrice) : sPrice
+              } else if (sPrice > 100 && attrStr.includes('primar')) {
+                pricePrimary = sPrice
+              }
+            })
+          }
+
+          if (pricePrimary <= 100) return
+
+          const imgPath = item.imagenes?.[0]?.i_link || ''
+          const img = imgPath
+            ? (imgPath.startsWith('http') ? imgPath : `https://d22fxaf9t8d39k.cloudfront.net/${imgPath}`)
+            : ''
+
+          const cleanTitle = stripTitleNoiseForMatch(rawTitle) || rawTitle
+          const norm = cleanTitleNormalization(cleanTitle)
+          if (!norm) return
+          const bucket = getPlatformBucket(cat.platform, cleanTitle)
+          const mapKey = `${bucket}::${norm}`
+
+          if (!gamesMap.has(mapKey)) {
+            gamesMap.set(mapKey, {
+              source: 'tutiendagamer',
+              title: cleanTitle,
+              norm,
+              bucket,
+              platform: cat.platform,
+              storeHints: [cat.slug, cat.categoryHint || ''].filter(Boolean),
+              costPrimary: pricePrimary,
+              costSecondary: priceSecondary,
+              url: prodUrl,
+              image: img
+            })
+          }
+        })
       }
     } catch (e) {
-      log(`Fallo parcial TTG (${cat.slug}): ${e.message}`)
+      log(`Fallo suave TTG (${cat.slug}): ${e.message}`)
     }
-  }))
+  }
 
   const games = Array.from(gamesMap.values())
+  games._blockedHttpStatus = games.length === 0 ? blockedHttpStatus : 0
   log(`✓ Tu Tienda Gamer: ${games.length} juegos digitales extraídos sin accesorios`)
   return games
 }
 
 /**
- * 5. Fusion Games — API oficial WooCommerce Store (100 por página)
+ * 5. Fusion Games — API oficial WooCommerce Store (secuencial suave + price_range Primaria/Secundaria + categorías reales)
  */
-async function scrapeFusionGames() {
-  log('Scrapeando catálogo completo de Fusion Games vía API WooCommerce...')
+async function scrapeFusionGames({ catFilter = null } = {}) {
+  log(`Scrapeando Fusion Games vía API WooCommerce no invasiva (cat=${catFilter || 'ALL'})...`)
   const gamesMap = new Map()
+  let blockedHttpStatus = 0
 
   try {
-    const first = await fetch('https://fusiongames.com.ar/wp-json/wc/store/v1/products?per_page=100&page=1', {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(15000)
-    })
-    if (!first.ok) throw new Error(`HTTP ${first.status}`)
-    const totalPages = Math.min(40, Math.max(1, Number(first.headers.get('x-wp-totalpages')) || 1))
+    const catParam = catFilter ? `&category=${encodeURIComponent(catFilter)}` : ''
+    const firstUrl = `https://fusiongames.com.ar/wp-json/wc/store/v1/products?per_page=100&page=1${catParam}`
+    const first = await politeFetch(firstUrl, { minDelayMs: 500, jitterMs: 150, timeoutMs: 15000 })
+    if (!first.ok) {
+      blockedHttpStatus = first.status || 0
+      throw new Error(`HTTP ${first.status}`)
+    }
+    const totalPages = Math.min(25, Math.max(1, Number(first.headers?.get?.('x-wp-totalpages')) || 1))
 
     const processPageItems = (list) => {
       if (!Array.isArray(list)) return
@@ -718,11 +634,10 @@ async function scrapeFusionGames() {
         const url = item.permalink || ''
         if (!rawTitle || isPhysicalHardwareOrAccessory(rawTitle, url)) return
 
-        const minor = Number(item.prices?.currency_minor_unit ?? 2)
-        const price = Math.round((Number(item.prices?.price || 0)) / (10 ** minor))
-        if (price <= 100) return
+        const catsList = Array.isArray(item.categories) ? item.categories : []
+        const catSlugs = catsList.map(c => String(c.slug || '').toLowerCase()).filter(Boolean)
+        const catsText = catsList.map(c => `${c.slug} ${c.name}`).join(' ').toLowerCase()
 
-        const catsText = (item.categories || []).map(c => `${c.slug} ${c.name}`).join(' ').toLowerCase()
         let platform = 'PS4 / PS5'
         if (catsText.includes('ps3') && !catsText.includes('ps4') && !catsText.includes('ps5')) platform = 'PS3'
         else if (catsText.includes('ps5') && !catsText.includes('ps4')) platform = 'PS5'
@@ -730,6 +645,11 @@ async function scrapeFusionGames() {
         else if (/\bPS5\b/i.test(rawTitle) && !/\bPS4\b/i.test(rawTitle)) platform = 'PS5'
         else if (/\bPS4\b/i.test(rawTitle) && !/\bPS5\b/i.test(rawTitle)) platform = 'PS4'
         else if (/\bPS3\b/i.test(rawTitle)) platform = 'PS3'
+        else if (catFilter && FUSION_SCRAPE_CATEGORY_HINTS[catFilter]) platform = FUSION_SCRAPE_CATEGORY_HINTS[catFilter]
+
+        // Extraer Primaria = max_amount y Secundaria = min_amount cuando WooCommerce es producto variable
+        const { costPrimary, costSecondary } = extractWcPrices(item.prices, platform, item.attributes)
+        if (costPrimary <= 100 && costSecondary <= 100) return
 
         const cleanTitle = stripTitleNoiseForMatch(rawTitle) || rawTitle
         const norm = cleanTitleNormalization(cleanTitle)
@@ -737,41 +657,50 @@ async function scrapeFusionGames() {
         const bucket = getPlatformBucket(platform, cleanTitle)
         const key = `${bucket}::${norm}`
 
-        if (!gamesMap.has(key)) {
+        const prev = gamesMap.get(key)
+        if (!prev) {
           gamesMap.set(key, {
             source: 'fusiongames',
             title: cleanTitle,
             norm,
             bucket,
             platform,
-            costPrimary: price,
-            costSecondary: 0,
+            storeHints: catSlugs,
+            costPrimary,
+            costSecondary,
             url,
             image: item.images?.[0]?.src || ''
           })
+        } else {
+          if (costPrimary > prev.costPrimary) prev.costPrimary = costPrimary
+          if (costSecondary > prev.costSecondary) prev.costSecondary = costSecondary
+          if (prev.platform !== platform && prev.bucket === 'ps') prev.platform = 'PS4 / PS5'
         }
       })
     }
 
     processPageItems(await first.json())
 
-    const remainingPages = []
-    for (let p = 2; p <= totalPages; p++) remainingPages.push(p)
-
-    await runPool(remainingPages, 5, async (page) => {
-      const r = await fetch(`https://fusiongames.com.ar/wp-json/wc/store/v1/products?per_page=100&page=${page}`, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: AbortSignal.timeout(15000)
+    for (let page = 2; page <= totalPages; page++) {
+      if (defaultPoliteScheduler.isCircuitOpen('https://fusiongames.com.ar/')) break
+      const r = await politeFetch(`https://fusiongames.com.ar/wp-json/wc/store/v1/products?per_page=100&page=${page}${catParam}`, {
+        minDelayMs: 520,
+        jitterMs: 150,
+        timeoutMs: 15000
       })
-      if (!r.ok) return
+      if (!r.ok) {
+        if (r.status === 403 || r.status === 429 || r.circuitOpen) blockedHttpStatus = r.status || 429
+        break
+      }
       processPageItems(await r.json())
-    })
+    }
   } catch (e) {
     log(`Advertencia Fusion Games: ${e.message}`)
   }
 
   const games = Array.from(gamesMap.values())
-  log(`✓ Fusion Games: ${games.length} videojuegos con precio extraídos`)
+  games._blockedHttpStatus = games.length === 0 ? blockedHttpStatus : 0
+  log(`✓ Fusion Games: ${games.length} videojuegos con Primaria/Secundaria extraídos`)
   return games
 }
 
@@ -779,11 +708,11 @@ async function scrapeFusionGames() {
  * 6. Pixeleros (https://pixeleros.com.ar/) — API Pública JSON & Ofertas Black Friday
  */
 async function scrapePixeleros(psImageMap) {
-  log('Scrapeando catálogo y ofertas Black Friday de Pixeleros vía API oficial...')
+  log('Scrapeando catálogo y ofertas Black Friday de Pixeleros vía API oficial (1 consulta)...')
   try {
-    const res = await fetch('https://pixeleros.com.ar/api_public/catalogo.php?limit=5000', {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-      signal: AbortSignal.timeout(20000)
+    const res = await politeFetch('https://pixeleros.com.ar/api_public/catalogo.php?limit=5000', {
+      minDelayMs: 450,
+      timeoutMs: 20000
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const json = await res.json()
@@ -792,13 +721,16 @@ async function scrapePixeleros(psImageMap) {
 
     data.forEach((p, idx) => {
       const rawTitle = sanitizeBrokenEncodingTitle(p.nombre || '')
-      if (!rawTitle) return
+      if (!rawTitle || isPhysicalHardwareOrAccessory(rawTitle)) return
 
       const plat = (p.plataforma || '').toLowerCase()
       let platform = 'PS4 / PS5'
       if (plat === 'ps5') platform = 'PS5'
       else if (plat === 'ps4' && p.solo_ps4) platform = 'PS4'
       else if (plat === 'ps3') platform = 'PS3'
+      else if (plat.includes('xbox')) platform = 'Xbox'
+      else if (plat.includes('switch')) platform = 'Nintendo Switch'
+      else if (plat.includes('pc')) platform = 'PC'
 
       const cPri = Number(p.precio_primaria_final || p.precio_primaria || 0)
       const cSec = Number(p.precio_secundaria_final || p.precio_secundaria || 0)
@@ -818,8 +750,9 @@ async function scrapePixeleros(psImageMap) {
         norm,
         bucket: getPlatformBucket(platform, rawTitle),
         platform,
+        storeHints: p.genero ? [p.genero] : [],
         costPrimary: cPri,
-        costSecondary: cSec || (supportsSecondary(platform) ? Math.round(cPri * 0.55) : 0),
+        costSecondary: cSec || (supportsSecondary(platform, rawTitle) ? Math.round(cPri * 0.55) : 0),
         isBlackFriday,
         offerPct,
         stock: p.stock ? `${p.stock.primaria_ps5 || 0} PS5 / ${p.stock.secundaria || 0} Sec` : 'Inmediato',
@@ -837,80 +770,161 @@ async function scrapePixeleros(psImageMap) {
 }
 
 /**
- * 7. Pale Games (https://palegames.mitiendanube.com/) — Catálogo MiTiendanube
+ * 7. Pale Games (https://palegames.mitiendanube.com/) — Categorías TiendaNube ligeras (?results_only=true&limit=48)
  */
-async function scrapePaleGames(psImageMap) {
-  log('Scrapeando catálogo de Pale Games vía Tiendanube...')
-  const results = []
-  const seenUrls = new Set()
+async function scrapePaleGames(psImageMap, { catFilter = null } = {}) {
+  log(`Scrapeando Pale Games por categorías ligeras de forma no invasiva (cat=${catFilter || 'ALL'})...`)
+  const categories = catFilter
+    ? PALEGAMES_SCRAPE_CATEGORIES.filter(c => c.slug === catFilter)
+    : PALEGAMES_SCRAPE_CATEGORIES
 
-  try {
-    const pages = Array.from({ length: 12 }, (_, i) => i + 1)
-    await runPool(pages, 4, async (page) => {
-      try {
-        const res = await fetch(`https://palegames.mitiendanube.com/productos/?page=${page}`, {
-          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-          signal: AbortSignal.timeout(12000)
-        })
-        if (!res.ok) return
-        const html = await res.text()
+  const mergedByKey = new Map()
+  let blockedHttpStatus = 0
 
-        const itemRegex = /<div[^>]*class="[^"]*js-product-container[^"]*"[^>]*data-variants="([^"]+)"[\s\S]*?<a[^>]*href="(https:\/\/palegames\.mitiendanube\.com\/productos\/[^"]+)"[^>]*title="([^"]+)"[\s\S]*?<img[^>]*src="([^"]+)"/gi
-        const matches = Array.from(html.matchAll(itemRegex))
+  const parsePalePage = (html, cat) => {
+    const blocks = html.split('js-item-product')
+    if (blocks.length <= 1) return { pageSig: '', items: [] }
 
-        matches.forEach((m) => {
-          const rawUrl = m[2].split('?')[0]
-          if (seenUrls.has(rawUrl)) return
-          seenUrls.add(rawUrl)
+    let pageSig = ''
+    const extracted = []
 
-          const rawTitle = sanitizeBrokenEncodingTitle(m[3] || '')
-          if (!rawTitle) return
+    for (let i = 1; i < blocks.length; i++) {
+      const b = blocks[i].slice(0, 7500)
+      const rawHref = b.match(/href="(https:\/\/palegames\.mitiendanube\.com\/productos\/[^"]+)"/i)?.[1]
+        || b.match(/href="(\/productos\/[^"]+)"/i)?.[1]
+        || ''
+      const prodUrl = (rawHref.startsWith('/') ? `https://palegames.mitiendanube.com${rawHref}` : rawHref).split('?')[0]
+      if (!prodUrl) continue
+      if (i === 1) pageSig = prodUrl
 
-          let variants = []
-          try {
-            variants = JSON.parse(m[1].replace(/&quot;/g, '"'))
-          } catch {}
+      const rawTitle = sanitizeBrokenEncodingTitle(
+        b.match(/js-item-name[^>]*>([\s\S]*?)<\/(?:div|span|a)>/i)?.[1]?.replace(/<[^>]+>/g, '')
+        || b.match(/title="([^"]{3,})"/i)?.[1]
+        || ''
+      )
+      if (!rawTitle || isPhysicalHardwareOrAccessory(rawTitle, prodUrl)) continue
 
-          const primaryVar = variants[0] || {}
-          const secVar = variants[1] || {}
+      let cPri = 0
+      let cSec = 0
+      const variantsAttr = b.match(/data-variants="([^"]+)"/i)?.[1]
+      if (variantsAttr) {
+        try {
+          const variants = JSON.parse(decodeHtmlEntities(variantsAttr))
+          if (Array.isArray(variants) && variants.length > 0) {
+            variants.forEach(v => {
+              const vp = Number(v.promotional_price_number || v.price_number || 0)
+              if (vp <= 100) return
+              const optText = `${v.option0 || ''} ${v.option1 || ''} ${v.option2 || ''}`.toLowerCase()
+              if (optText.includes('secund') && supportsSecondary(cat.platform, rawTitle)) {
+                cSec = cSec ? Math.min(cSec, vp) : vp
+              } else if (optText.includes('primar')) {
+                cPri = Math.max(cPri, vp)
+              }
+            })
+            if (cPri === 0 && cSec === 0) {
+              const p0 = Number(variants[0]?.price_number || 0)
+              const p1 = Number(variants[1]?.price_number || 0)
+              if (variants.length >= 2 && p0 > 0 && p1 > 0 && p0 !== p1 && supportsSecondary(cat.platform, rawTitle)) {
+                cPri = Math.max(p0, p1)
+                cSec = Math.min(p0, p1)
+              } else {
+                cPri = p0
+              }
+            }
+          }
+        } catch {}
+      }
+      if (cPri <= 100) {
+        const priceStr = b.match(/js-price-display[^>]*>([\s\S]*?)<\/(?:span|div)>/i)?.[1] || ''
+        cPri = parseArsPrice(priceStr)
+      }
+      if (cPri <= 100 && cSec <= 100) continue
 
-          const cPri = Number(primaryVar.price_number || 0)
-          const cSec = Number(secVar.price_number || 0)
-          if (cPri <= 0 && cSec <= 0) return
+      let platform = cat.platform || 'PS4 / PS5'
+      if (/\bPS5\b/i.test(rawTitle) && !/\bPS4\b/i.test(rawTitle)) platform = 'PS5'
+      else if (/\bPS4\b/i.test(rawTitle) && !/\bPS5\b/i.test(rawTitle)) platform = 'PS4'
+      else if (/\bPS3\b/i.test(rawTitle)) platform = 'PS3'
+      else if (/\bPS4\b/i.test(rawTitle) && /\bPS5\b/i.test(rawTitle)) platform = 'PS4 / PS5'
 
-          let platform = 'PS4 / PS5'
-          if (/\bPS5\b/i.test(rawTitle)) platform = 'PS5'
-          else if (/\bPS4\b/i.test(rawTitle)) platform = 'PS4'
-          else if (/\bPS3\b/i.test(rawTitle)) platform = 'PS3'
+      const cleanTitle = stripTitleNoiseForMatch(rawTitle) || rawTitle
+      const norm = cleanTitleNormalization(cleanTitle)
+      if (!norm) continue
 
-          const norm = cleanTitleNormalization(rawTitle)
-          if (!norm) return
+      let rawImg = b.match(/data-srcset="([^",\s]+)/i)?.[1]
+        || b.match(/srcset="([^",\s]+)/i)?.[1]
+        || b.match(/data-src="([^"]+)"/i)?.[1]
+        || b.match(/src="(https?:\/\/[^"]+|\/\/acdn[^"]+)"/i)?.[1]
+        || ''
+      if (rawImg.startsWith('//')) rawImg = `https:${rawImg}`
+      const bestImage = rawImg.startsWith('http') ? rawImg : (psImageMap?.get(norm) || FALLBACK_IMAGE)
 
-          const rawImg = m[4] || ''
-          const bestImage = rawImg.startsWith('http') ? rawImg : (psImageMap?.get(norm) || FALLBACK_IMAGE)
+      extracted.push({
+        title: cleanTitle,
+        norm,
+        platform,
+        costPrimary: cPri,
+        costSecondary: cSec || (supportsSecondary(platform, cleanTitle) ? Math.round(cPri * 0.55) : 0),
+        isBlackFriday: Boolean(cat.isOffer),
+        offerPct: cat.isOffer ? 25 : 0,
+        url: prodUrl,
+        image: bestImage,
+        storeHints: [cat.slug, cat.categoryHint || ''].filter(Boolean)
+      })
+    }
 
-          results.push({
-            id: `GAME-PALE-${results.length + 1}`,
-            source: 'palegames',
-            title: rawTitle,
-            norm,
-            bucket: getPlatformBucket(platform, rawTitle),
-            platform,
-            costPrimary: cPri,
-            costSecondary: cSec || (supportsSecondary(platform) ? Math.round(cPri * 0.55) : 0),
-            url: rawUrl,
-            image: bestImage
-          })
-        })
-      } catch {}
-    })
-
-    log(`✓ Pale Games: ${results.length} videojuegos extraídos`)
-    return results
-  } catch (e) {
-    log(`Advertencia Pale Games: ${e.message}`)
-    return []
+    return { pageSig, items: extracted }
   }
+
+  for (const cat of categories) {
+    if (defaultPoliteScheduler.isCircuitOpen('https://palegames.mitiendanube.com/')) break
+    let prevSig = ''
+    for (let page = 1; page <= 12; page++) {
+      try {
+        const res = await politeFetch(`https://palegames.mitiendanube.com/${cat.slug}/?results_only=true&limit=48&page=${page}`, {
+          minDelayMs: 520,
+          jitterMs: 160,
+          timeoutMs: 12000
+        })
+        if (!res.ok) {
+          if (res.status === 403 || res.status === 429 || res.circuitOpen) blockedHttpStatus = res.status || 429
+          break
+        }
+        const html = await res.text()
+        const parsed = parsePalePage(html, cat)
+        if (!parsed.pageSig || parsed.pageSig === prevSig || parsed.items.length === 0) break
+        prevSig = parsed.pageSig
+
+        parsed.items.forEach(item => {
+          const bucket = getPlatformBucket(item.platform, item.title)
+          const key = `${bucket}::${item.norm}`
+          const existing = mergedByKey.get(key)
+          if (!existing) {
+            mergedByKey.set(key, {
+              id: `GAME-PALE-${mergedByKey.size + 1}`,
+              source: 'palegames',
+              bucket,
+              ...item
+            })
+          } else {
+            if (item.costPrimary > existing.costPrimary) existing.costPrimary = item.costPrimary
+            if (item.costSecondary > existing.costSecondary) existing.costSecondary = item.costSecondary
+            if (item.isBlackFriday) {
+              existing.isBlackFriday = true
+              existing.offerPct = Math.max(existing.offerPct || 0, item.offerPct || 25)
+            }
+          }
+        })
+      } catch (e) {
+        log(`Fallo suave Pale Games (${cat.slug} p${page}): ${e.message}`)
+        break
+      }
+    }
+  }
+
+  const results = Array.from(mergedByKey.values())
+  results._blockedHttpStatus = results.length === 0 ? blockedHttpStatus : 0
+  log(`✓ Pale Games: ${results.length} videojuegos extraídos`)
+  return results
 }
 
 /**
@@ -942,7 +956,7 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
 
     const resolvedSec = Number(secondaryOverride) > 0
       ? Number(secondaryOverride)
-      : (supportsSecondary(platform) ? Math.round(price * 0.55) : 0)
+      : (supportsSecondary(platform, cleanTitle) ? Math.round(price * 0.55) : 0)
 
     results.push({
       source: sourceKey,
@@ -958,7 +972,7 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
     })
   }
 
-  // 1. WooCommerce Store API v1 (origen y categoría si la URL contiene ruta)
+  // 1. WooCommerce Store API v1 (no invasivo, máximo 5 páginas secuenciales)
   try {
     const parsedUrl = new URL(customUrl)
     const slugParts = parsedUrl.pathname.split('/').filter(Boolean)
@@ -968,21 +982,33 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
       wcEndpoints.unshift(`${origin}/wp-json/wc/store/v1/products?category=${encodeURIComponent(lastSlug)}&per_page=100&page=1`)
     }
     for (const ep of wcEndpoints) {
-      const wcRes = await fetch(ep, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: AbortSignal.timeout(8000)
+      if (defaultPoliteScheduler.isCircuitOpen(origin)) break
+      const wcRes = await politeFetch(ep, {
+        minDelayMs: 500,
+        timeoutMs: 8000,
+        softProbe: true
       }).catch(() => null)
       if (wcRes?.ok) {
         const arr = await wcRes.json().catch(() => null)
         if (Array.isArray(arr) && arr.length > 0) {
-          const totalPages = Math.min(6, Math.max(1, Number(wcRes.headers.get('x-wp-totalpages')) || 1))
+          const totalPages = Math.min(5, Math.max(1, Number(wcRes.headers?.get?.('x-wp-totalpages')) || 1))
           const processWc = (items) => {
             if (!Array.isArray(items)) return
             items.forEach(item => {
+              const titleText = item.name || ''
+              let inferredPlat = 'PS4 / PS5'
+              if (/\bPS5\b/i.test(titleText)) inferredPlat = 'PS5'
+              else if (/\bPS4\b/i.test(titleText)) inferredPlat = 'PS4'
+              else if (/\bPS3\b/i.test(titleText)) inferredPlat = 'PS3'
+              else if (/\bxbox\b/i.test(titleText)) inferredPlat = 'Xbox'
+              else if (/\bswitch\b/i.test(titleText)) inferredPlat = 'Nintendo Switch'
+              else if (/\b(pc|steam)\b/i.test(titleText)) inferredPlat = 'PC'
+
+              const rangeExtracted = extractWcPrices(item.prices, inferredPlat, item.attributes)
+              let primaryPrice = rangeExtracted.costPrimary
+              let secondaryOverride = rangeExtracted.costSecondary
               const minor = Number(item.prices?.currency_minor_unit ?? 2)
-              const rawP = Number(item.prices?.price || 0)
-              let primaryPrice = rawP > 0 ? Math.round(rawP / (10 ** minor)) : 0
-              let secondaryOverride = 0
+
               if (Array.isArray(item.variations) && item.variations.length > 0) {
                 for (const v of item.variations) {
                   const vMinor = Number(v.prices?.currency_minor_unit ?? minor)
@@ -992,14 +1018,16 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
                   else if (vPrice > 0 && attrText.includes('prim')) primaryPrice = vPrice
                 }
               }
-              addItem(item.name || '', primaryPrice, item.images?.[0]?.src || '', item.permalink || customUrl, false, secondaryOverride)
+              addItem(titleText, primaryPrice, item.images?.[0]?.src || '', item.permalink || customUrl, false, secondaryOverride)
             })
           }
           processWc(arr)
           const pageBase = ep.replace(/&page=1$/, '')
           for (let p = 2; p <= totalPages; p++) {
-            const r = await fetch(`${pageBase}&page=${p}`, { signal: AbortSignal.timeout(7000) }).catch(() => null)
-            if (r?.ok) processWc(await r.json().catch(() => null))
+            if (defaultPoliteScheduler.isCircuitOpen(origin)) break
+            const r = await politeFetch(`${pageBase}&page=${p}`, { minDelayMs: 550, timeoutMs: 8000, softProbe: true }).catch(() => null)
+            if (!r?.ok) break
+            processWc(await r.json().catch(() => null))
           }
           if (results.length > 0) return results
         }
@@ -1015,10 +1043,8 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
       ? [`${origin}${pathClean}/products.json?limit=250`, `${origin}/products.json?limit=250`]
       : [`${origin}/products.json?limit=250`]
     for (const shUrl of shopifyUrls) {
-      const shRes = await fetch(shUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: AbortSignal.timeout(7000)
-      }).catch(() => null)
+      if (defaultPoliteScheduler.isCircuitOpen(origin)) break
+      const shRes = await politeFetch(shUrl, { minDelayMs: 500, timeoutMs: 8000, softProbe: true }).catch(() => null)
       if (shRes?.ok) {
         const shData = await shRes.json().catch(() => null)
         const prods = shData?.products || []
@@ -1041,97 +1067,99 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
     }
   } catch {}
 
-  // 3. Empretienda (/v4/product/category) si la página tiene var ids + csrf
+  // 3. Empretienda (/v4/product/category) y lectura HTML respetando robots.txt
   try {
-    const res1 = await fetch(customUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-      signal: AbortSignal.timeout(9000)
-    }).catch(() => null)
-    if (res1?.ok) {
-      const html = await res1.text()
-      const idsMatch = html.match(/var\s+ids\s*=\s*(\[[^\]]+\])/i)?.[1]
-      if (idsMatch) {
-        const setCookies = typeof res1.headers.getSetCookie === 'function' ? res1.headers.getSetCookie() : []
-        const cookieHeader = setCookies.map(c => c.split(';')[0]).join('; ')
-        const csrf = html.match(/name="csrf-token"\s+content="([^"]+)"/i)?.[1] || ''
-        const idsArr = JSON.parse(idsMatch)
-        const qs = idsArr.map(id => `filter_categories[]=${id}`).join('&')
-        for (let page = 0; page < 8; page++) {
-          const apiRes = await fetch(`${origin}/v4/product/category?filter_page=${page}&filter_order=4&${qs}`, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0',
-              'X-Requested-With': 'XMLHttpRequest',
-              'X-CSRF-TOKEN': csrf,
-              'Cookie': cookieHeader,
-              'Referer': customUrl
-            },
-            signal: AbortSignal.timeout(8000)
-          }).catch(() => null)
-          if (!apiRes?.ok) break
-          const payload = await apiRes.json().catch(() => null)
-          const items = Array.isArray(payload?.data) ? payload.data : []
-          if (items.length === 0) break
-          items.forEach(item => {
-            if (item.p_desactivado) return
-            const pPrice = (item.p_oferta === 1 && Number(item.p_precio_oferta) > 0)
-              ? Number(item.p_precio_oferta)
-              : Number(item.p_precio || 0)
-            const pImg = item.imagenes?.[0]?.i_ruta ? `${origin}/archivos/img_productos/${item.imagenes[0].i_ruta}` : ''
-            addItem(item.p_nombre || '', pPrice, pImg, item.p_link ? `${origin}/${item.p_link}` : customUrl)
-          })
-        }
-        if (results.length > 0) return results
-      }
-
-      // 4. JSON-LD embebido (Product / ItemList)
-      const ldMatches = html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)
-      for (const m of ldMatches) {
-        try {
-          const parsed = JSON.parse(m[1])
-          const nodes = Array.isArray(parsed) ? parsed : (parsed['@graph'] || [parsed])
-          nodes.forEach(node => {
-            const listItems = node?.itemListElement || (node?.['@type'] === 'Product' ? [node] : [])
-            listItems.forEach(entry => {
-              const prod = entry?.item || entry
-              const price = parseArsPrice(prod?.offers?.price || prod?.offers?.[0]?.price || prod?.offers?.lowPrice || 0)
-              if (prod?.name && price > 0) {
-                addItem(prod.name, price, Array.isArray(prod.image) ? prod.image[0] : (prod.image || ''), prod.url || customUrl)
+    if (!defaultPoliteScheduler.isCircuitOpen(origin)) {
+      const res1 = await politeFetch(customUrl, { minDelayMs: 550, timeoutMs: 10000, respectRobots: true }).catch(() => null)
+      if (res1?.ok) {
+        const html = await res1.text()
+        const idsMatch = html.match(/var\s+ids\s*=\s*(\[[^\]]+\])/i)?.[1]
+        if (idsMatch) {
+          const setCookies = typeof res1.headers?.getSetCookie === 'function' ? res1.headers.getSetCookie() : []
+          const cookieHeader = setCookies.map(c => c.split(';')[0]).join('; ')
+          const csrf = html.match(/name="csrf-token"\s+content="([^"]+)"/i)?.[1] || ''
+          const idsArr = JSON.parse(idsMatch)
+          const qs = idsArr.map(id => `filter_categories[]=${id}`).join('&')
+          for (let page = 0; page < 5; page++) {
+            if (defaultPoliteScheduler.isCircuitOpen(origin)) break
+            const apiRes = await politeFetch(`${origin}/v4/product/category?filter_page=${page}&filter_order=4&${qs}`, {
+              minDelayMs: 550,
+              timeoutMs: 8000,
+              headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRF-TOKEN': csrf,
+                'Cookie': cookieHeader,
+                'Referer': customUrl
               }
+            }).catch(() => null)
+            if (!apiRes?.ok) break
+            const payload = await apiRes.json().catch(() => null)
+            const items = Array.isArray(payload?.data) ? payload.data : []
+            if (items.length === 0) break
+            items.forEach(item => {
+              if (item.p_desactivado) return
+              const pPrice = (item.p_oferta === 1 && Number(item.p_precio_oferta) > 0)
+                ? Number(item.p_precio_oferta)
+                : Number(item.p_precio || 0)
+              const pImg = item.imagenes?.[0]?.i_ruta ? `${origin}/archivos/img_productos/${item.imagenes[0].i_ruta}` : ''
+              addItem(item.p_nombre || '', pPrice, pImg, item.p_link ? `${origin}/${item.p_link}` : customUrl)
             })
-          })
-        } catch {}
-      }
-      // 5. TiendaNube & HTML genérico (WooCommerce HTML / <article> / .product)
-      const blocks = html.split(/js-item-product|js-product-container|<li[^>]+class="[^"]*\bproduct\b|<article[^>]+class="[^"]*\bproduct|<div[^>]+class="[^"]*product-card/i)
-      for (let i = 1; i < blocks.length; i++) {
-        const b = blocks[i].slice(0, 4500)
-        const relHref = b.match(/href="([^"]+)"/i)?.[1]?.split('?')[0] || ''
-        const href = relHref.startsWith('http') ? relHref : (relHref.startsWith('/') ? `${origin}${relHref}` : customUrl)
-        const title =
-          b.match(/js-item-name[^>]*>([\s\S]*?)<\/(?:div|span|a|h[234])>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
-          b.match(/woocommerce-loop-product__title[^>]*>([\s\S]*?)<\/h[234]>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
-          b.match(/<h[234][^>]*>([\s\S]*?)<\/h[234]>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
-          b.match(/title="([^"]{4,})"/i)?.[1] ||
-          ''
-        const priceStr =
-          b.match(/js-price-display[^>]*>([\s\S]*?)<\/(?:span|div|p|strong|b)>/i)?.[1] ||
-          b.match(/woocommerce-Price-amount[^>]*>([\s\S]*?)<\/(?:span|div|bdi|strong)>/i)?.[1] ||
-          b.match(/\$\s*[\d]{1,3}(?:\.[\d]{3})+(?:,\d{1,2})?/)?.[0] ||
-          ''
-        const rawImg = b.match(/(?:data-src|src)="([^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i)?.[1] || ''
-        const img = rawImg.startsWith('//') ? `https:${rawImg}` : (rawImg.startsWith('/') ? `${origin}${rawImg}` : rawImg)
-        addItem(title, parseArsPrice(priceStr), img, href)
+          }
+          if (results.length > 0) return results
+        }
+
+        // 4. JSON-LD embebido (Product / ItemList)
+        const ldMatches = html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)
+        for (const m of ldMatches) {
+          try {
+            const parsed = JSON.parse(m[1])
+            const nodes = Array.isArray(parsed) ? parsed : (parsed['@graph'] || [parsed])
+            nodes.forEach(node => {
+              const listItems = node?.itemListElement || (node?.['@type'] === 'Product' ? [node] : [])
+              listItems.forEach(entry => {
+                const prod = entry?.item || entry
+                const price = parseArsPrice(prod?.offers?.price || prod?.offers?.[0]?.price || prod?.offers?.lowPrice || 0)
+                if (prod?.name && price > 0) {
+                  addItem(prod.name, price, Array.isArray(prod.image) ? prod.image[0] : (prod.image || ''), prod.url || customUrl)
+                }
+              })
+            })
+          } catch {}
+        }
+
+        // 5. TiendaNube & HTML genérico (WooCommerce HTML / <article> / .product)
+        const blocks = html.split(/js-item-product|js-product-container|<li[^>]+class="[^"]*\bproduct\b|<article[^>]+class="[^"]*\bproduct|<div[^>]+class="[^"]*product-card/i)
+        for (let i = 1; i < blocks.length; i++) {
+          const b = blocks[i].slice(0, 4500)
+          const relHref = b.match(/href="([^"]+)"/i)?.[1]?.split('?')[0] || ''
+          const href = relHref.startsWith('http') ? relHref : (relHref.startsWith('/') ? `${origin}${relHref}` : customUrl)
+          const title =
+            b.match(/js-item-name[^>]*>([\s\S]*?)<\/(?:div|span|a|h[234])>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
+            b.match(/woocommerce-loop-product__title[^>]*>([\s\S]*?)<\/h[234]>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
+            b.match(/<h[234][^>]*>([\s\S]*?)<\/h[234]>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
+            b.match(/title="([^"]{4,})"/i)?.[1] ||
+            ''
+          const priceStr =
+            b.match(/js-price-display[^>]*>([\s\S]*?)<\/(?:span|div|p|strong|b)>/i)?.[1] ||
+            b.match(/woocommerce-Price-amount[^>]*>([\s\S]*?)<\/(?:span|div|bdi|strong)>/i)?.[1] ||
+            b.match(/\$\s*[\d]{1,3}(?:\.[\d]{3})+(?:,\d{1,2})?/)?.[0] ||
+            ''
+          const rawImg = b.match(/(?:data-src|src)="([^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i)?.[1] || ''
+          const img = rawImg.startsWith('//') ? `https:${rawImg}` : (rawImg.startsWith('/') ? `${origin}${rawImg}` : rawImg)
+          addItem(title, parseArsPrice(priceStr), img, href)
+        }
       }
     }
   } catch {}
 
-  // 6. Fallback TiendaNube ?results_only=true en varias páginas
-  if (results.length === 0) {
+  // 6. Fallback TiendaNube ?results_only=true en varias páginas (máx 3 páginas secuenciales)
+  if (results.length === 0 && !defaultPoliteScheduler.isCircuitOpen(origin)) {
     try {
       for (let page = 1; page <= 3; page++) {
+        if (defaultPoliteScheduler.isCircuitOpen(origin)) break
         const sep = customUrl.includes('?') ? '&' : '?'
         const tnUrl = `${customUrl.replace(/\/$/, '')}${sep}results_only=true&limit=48&page=${page}`
-        const tnRes = await fetch(tnUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(8000) }).catch(() => null)
+        const tnRes = await politeFetch(tnUrl, { minDelayMs: 600, timeoutMs: 8000, respectRobots: true }).catch(() => null)
         if (!tnRes?.ok) break
         const html = await tnRes.text()
         const blocks = html.split(/js-item-product|js-product-container/i)
@@ -1258,11 +1286,22 @@ export async function scrapeSingleGamingProvider(sourceKey, { cat = null, pageSt
     return { success: true, scrapedLive: true, source: 'digitalgamesshop', sourceLabel: 'Digital Games Shop', count: res.catalog.length, items: res.catalog }
   }
   if (key === 'argentinaplay') {
-    const items = await scrapeArgentinaPlay()
-    return { success: true, scrapedLive: true, source: 'argentinaplay', sourceLabel: 'Argentina Play', count: items.length, items }
+    const items = await scrapeArgentinaPlay({ catFilter: cat })
+    const blocked = Boolean(items._blockedHttpStatus)
+    return {
+      success: true,
+      scrapedLive: !blocked,
+      blockedByOrigin: blocked,
+      httpStatus: items._blockedHttpStatus || 200,
+      source: 'argentinaplay',
+      sourceLabel: 'Argentina Play',
+      cat: cat || 'ALL',
+      count: items.length,
+      items
+    }
   }
   if (key === 'juegosdigitalesargentina') {
-    const items = await scrapeJuegosDigitalesArgentina({ catFilter: cat, pageStart: Number(pageStart) || 0, pageLimit: Number(pageLimit) || 0, concurrency: 12 })
+    const items = await scrapeJuegosDigitalesArgentina({ catFilter: cat, pageStart: Number(pageStart) || 0, pageLimit: Number(pageLimit) || 0 })
     const blocked = Boolean(items._blockedHttpStatus)
     return {
       success: true,
@@ -1279,43 +1318,93 @@ export async function scrapeSingleGamingProvider(sourceKey, { cat = null, pageSt
   }
   if (key === 'tutiendagamer') {
     const items = await scrapeTuTiendaGamer({ catFilter: cat })
-    return { success: true, scrapedLive: true, source: 'tutiendagamer', sourceLabel: 'Tu Tienda Gamer', cat: cat || 'ALL', count: items.length, items }
+    const blocked = Boolean(items._blockedHttpStatus)
+    return {
+      success: true,
+      scrapedLive: !blocked,
+      blockedByOrigin: blocked,
+      httpStatus: items._blockedHttpStatus || 200,
+      source: 'tutiendagamer',
+      sourceLabel: 'Tu Tienda Gamer',
+      cat: cat || 'ALL',
+      count: items.length,
+      items
+    }
   }
   if (key === 'fusiongames') {
-    const items = await scrapeFusionGames()
-    return { success: true, scrapedLive: true, source: 'fusiongames', sourceLabel: 'Fusion Games', count: items.length, items }
+    const items = await scrapeFusionGames({ catFilter: cat })
+    const blocked = Boolean(items._blockedHttpStatus)
+    return {
+      success: true,
+      scrapedLive: !blocked,
+      blockedByOrigin: blocked,
+      httpStatus: items._blockedHttpStatus || 200,
+      source: 'fusiongames',
+      sourceLabel: 'Fusion Games',
+      cat: cat || 'ALL',
+      count: items.length,
+      items
+    }
   }
   if (key === 'pixeleros') {
     const items = await scrapePixeleros(null)
     return { success: true, scrapedLive: true, source: 'pixeleros', sourceLabel: 'Pixeleros', count: items.length, items }
   }
   if (key === 'palegames') {
-    const items = await scrapePaleGames(null)
-    return { success: true, scrapedLive: true, source: 'palegames', sourceLabel: 'Pale Games', count: items.length, items }
+    const items = await scrapePaleGames(null, { catFilter: cat })
+    const blocked = Boolean(items._blockedHttpStatus)
+    return {
+      success: true,
+      scrapedLive: !blocked,
+      blockedByOrigin: blocked,
+      httpStatus: items._blockedHttpStatus || 200,
+      source: 'palegames',
+      sourceLabel: 'Pale Games',
+      cat: cat || 'ALL',
+      count: items.length,
+      items
+    }
   }
   if (customUrl) {
     const label = sourceLabel || key || 'Sitio Personalizado'
     const items = await scrapeCustomGamingSite(customUrl, key || 'custom', label)
-    return { success: true, scrapedLive: true, source: key || 'custom', sourceLabel: label, count: items.length, items }
+    const blockedStatus = defaultPoliteScheduler.getBlockedStatus(customUrl)
+    return {
+      success: true,
+      scrapedLive: !blockedStatus || items.length > 0,
+      blockedByOrigin: Boolean(blockedStatus && items.length === 0),
+      httpStatus: blockedStatus || 200,
+      source: key || 'custom',
+      sourceLabel: label,
+      count: items.length,
+      items
+    }
   }
   return { success: false, error: `Proveedor no soportado: ${sourceKey}`, items: [] }
 }
 
 export async function scrapeAndSyncGamingCatalog({ writeFiles = !process.env.VERCEL } = {}) {
-  log(`Iniciando scraping masivo multi-sitio (writeFiles=${writeFiles})...`)
+  log(`Iniciando scraping no invasivo multi-sitio (writeFiles=${writeFiles}, máx 2 hosts en paralelo)...`)
 
   const existingCatalog = loadExistingCatalog()
-  const [dgsRes, apGames, jdaGames, ttgGames, fusionGames, pixelerosGames, paleGames] = await Promise.all([
-    scrapeDigitalGamesShop(),
-    scrapeArgentinaPlay(),
-    scrapeJuegosDigitalesArgentina({ concurrency: 12 }),
-    scrapeTuTiendaGamer(),
-    scrapeFusionGames(),
-    scrapePixeleros(null),
-    scrapePaleGames(null)
-  ])
-
+  // Ejecutar como máximo 2 dominios diferentes a la vez y 1 conexión secuencial por dominio
+  const dgsRes = await scrapeDigitalGamesShop()
   const { catalog: dgsCatalog, imageMap: psImageMap } = dgsRes
+
+  const [apGames, ttgGames, fusionGames, pixelerosGames, paleGames, jdaGames] = await runPool([
+    () => scrapeArgentinaPlay(),
+    () => scrapeTuTiendaGamer(),
+    () => scrapeFusionGames(),
+    () => scrapePixeleros(psImageMap),
+    () => scrapePaleGames(psImageMap),
+    () => scrapeJuegosDigitalesArgentina()
+  ], 2, async (fn, idx) => ({ idx, data: await fn() }))
+    .then(rows => {
+      const byIdx = new Array(6).fill([])
+      rows.forEach(r => { if (r) byIdx[r.idx] = r.data || [] })
+      return byIdx
+    })
+
   const txtGames = parseTxtOffers(psImageMap)
 
   log(`Resumen fuentes: base=${existingCatalog.length}, DGS=${dgsCatalog.length}, ArgPlay=${apGames.length}, JDA=${jdaGames.length}, TTG=${ttgGames.length}, Fusion=${fusionGames.length}, Pixeleros=${pixelerosGames.length}, PaleGames=${paleGames.length}, TXT=${txtGames.length}`)
@@ -1340,14 +1429,17 @@ export async function scrapeAndSyncGamingCatalog({ writeFiles = !process.env.VER
       if (psImageMap.has(norm)) bestImage = psImageMap.get(norm)
     }
 
-    const { category, subcategory } = inferTaxonomy(cleanTitle, game.platform)
+    const resolvedTax = resolveNormalizedGamingTaxonomy({
+      ...game,
+      title: cleanTitle
+    })
     const entry = {
       id: game.id,
       title: cleanTitle,
       slug: game.slug || cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
       platform: game.platform || 'PS4 / PS5',
-      category: game.category || category,
-      subcategory: game.subcategory || subcategory,
+      category: resolvedTax.category,
+      subcategory: resolvedTax.subcategory,
       badge: game.badge || inferBadge(cleanTitle, game.platform),
       image: bestImage,
       providers: { ...(game.providers || {}) },
@@ -1449,9 +1541,15 @@ export async function scrapeAndSyncGamingCatalog({ writeFiles = !process.env.VER
             target.platform = 'PS4 / PS5'
           }
         }
+        // Actualizar taxonomía si venía sin género asignado o genérico
+        if (!target.category || ['Xbox', 'Nintendo Switch', 'Nintendo Switch 2', 'PC'].includes(target.category) || (item.storeHints?.length && target.subcategory === 'Acción General')) {
+          const updatedTax = inferTaxonomy(target.title, target.platform, item.storeHints)
+          target.category = updatedTax.category
+          target.subcategory = updatedTax.subcategory
+        }
         matched++
       } else if (item.costPrimary > 100) {
-        const { category, subcategory } = inferTaxonomy(item.title, item.platform)
+        const { category, subcategory } = inferTaxonomy(item.title, item.platform, item.storeHints)
         const bestImg = chooseBestImage(FALLBACK_IMAGE, item.image || psImageMap.get(item.norm))
         const newProduct = {
           id: item.id && !usedIds.has(item.id) ? (usedIds.add(item.id), item.id) : buildUniqueId(idPrefix, item.norm),
@@ -1569,25 +1667,7 @@ export async function scrapeAndSyncGamingCatalog({ writeFiles = !process.env.VER
 
   log(`✓ Catálogo final consolidado: ${compactList.length} videojuegos a la venta (compacto)`)
 
-  const categoryOrder = [
-    'Todas',
-    'PS5',
-    'PS4',
-    'PS3',
-    'Xbox',
-    'Nintendo Switch',
-    'PC',
-    'Lanzamientos',
-    'Acción & Aventura',
-    'Deportes',
-    'Lucha',
-    'Rol & Aventura',
-    'Survival Horror',
-    'Plataformas',
-    'Membresías'
-  ]
-
-  const categorySet = new Set(categoryOrder)
+  const categorySet = new Set(CANONICAL_GAMING_CATEGORY_ORDER)
   compactList.forEach(item => {
     if (item.category) categorySet.add(item.category)
   })

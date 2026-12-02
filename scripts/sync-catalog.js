@@ -82,6 +82,9 @@ function postRequest(url, bodyData = '') {
       res.on('end', () => resolve(data))
     })
 
+    req.setTimeout(15000, () => {
+      req.destroy(new Error(`HTTP timeout solicitando ${urlObj.hostname}`))
+    })
     req.on('error', e => reject(e))
     if (bodyData) req.write(bodyData)
     req.end()

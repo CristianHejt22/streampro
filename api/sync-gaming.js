@@ -49,7 +49,7 @@ export default async function handler(req, res) {
   if (shouldScrape) {
     const adminSession = extractAdminSession(req)
     const scrapeLimit = checkRateLimit(req, 'sync_gaming_scrape', {
-      maxRequests: adminSession ? 80 : 6,
+      maxRequests: adminSession ? 120 : 10,
       windowMs: 5 * 60 * 1000,
       blockMs: 5 * 60 * 1000
     })

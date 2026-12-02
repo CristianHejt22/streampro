@@ -17,6 +17,7 @@ import {
 import { getDatabaseHealthStatus, applyPristineDatabase } from '../services/cleanDatabaseSeed'
 import { testFirebaseConnection } from '../services/firebase'
 import { parseGamingTextList, matchGamingListWithCatalog, smartSearchGamingMatch, resolveOfficialGameImage } from '../services/gamingListParser'
+import { matchesGamingCategoryFilter, resolveNormalizedGamingTaxonomy } from '../services/gamingTaxonomy'
 import { parseComboDevices, formatComboDevicesLabel, normalizeComboOptions, generateDefaultComboOptions } from '../services/officialCombosData'
 const FlyerGeneratorModal = defineAsyncComponent(() => import('../components/FlyerGeneratorModal.vue'))
 const SharePlaqueModal = defineAsyncComponent(() => import('../components/SharePlaqueModal.vue'))
@@ -2233,23 +2234,21 @@ watch(gamingAdminCategoryFilter, () => {
 
 const availableAdminGamingSubcategories = computed(() => {
   const currentCat = gamingAdminCategoryFilter.value || 'Todas'
-  const map = adminStore.gamingSubcategories || {}
-  if (map[currentCat] && Array.isArray(map[currentCat]) && map[currentCat].length > 1) {
-    return map[currentCat]
-  }
   const set = new Set(['Todas'])
   const list = adminStore.processedGamingProducts || []
-  list.forEach(game => {
-    let matchesCat = false
-    if (currentCat === 'Todas' || !currentCat) matchesCat = true
-    else if (currentCat === 'PS5') matchesCat = Boolean(game.platform && game.platform.includes('PS5'))
-    else if (currentCat === 'PS4') matchesCat = Boolean(game.platform && game.platform.includes('PS4'))
-    else if (currentCat === 'PS3') matchesCat = Boolean(game.platform && game.platform.includes('PS3'))
-    else if (currentCat === 'Lanzamientos') matchesCat = Boolean(game.badge && (game.badge.includes('LANZAMIENTO') || game.badge.includes('PREVENTA') || game.badge.includes('2026') || game.badge.includes('2025') || game.badge.includes('2024') || game.badge.includes('MÁS VENDIDO') || game.badge.includes('JUEGO DEL AÑO')))
-    else matchesCat = game.category === currentCat
 
-    if (matchesCat && game.subcategory) set.add(game.subcategory)
-  })
+  if (list.length > 0) {
+    list.forEach(game => {
+      if (!matchesGamingCategoryFilter(game, currentCat)) return
+      const sub = game.subcategory || resolveNormalizedGamingTaxonomy(game).subcategory
+      if (sub) set.add(sub)
+    })
+  }
+
+  const staticMap = adminStore.gamingSubcategories || {}
+  if (Array.isArray(staticMap[currentCat])) {
+    staticMap[currentCat].forEach(s => { if (s) set.add(s) })
+  }
   return Array.from(set)
 })
 
@@ -2286,22 +2285,12 @@ const gamingNewForm = ref({
 const filteredGamingForAdmin = computed(() => {
   const list = adminStore.processedGamingProducts || []
   let filtered = list.filter(game => {
-    let matchesCat = false
-    if (gamingAdminCategoryFilter.value === 'Todas' || !gamingAdminCategoryFilter.value) {
-      matchesCat = true
-    } else if (gamingAdminCategoryFilter.value === 'PS5') {
-      matchesCat = Boolean(game.platform && game.platform.includes('PS5'))
-    } else if (gamingAdminCategoryFilter.value === 'PS4') {
-      matchesCat = Boolean(game.platform && game.platform.includes('PS4'))
-    } else if (gamingAdminCategoryFilter.value === 'PS3') {
-      matchesCat = Boolean(game.platform && game.platform.includes('PS3'))
-    } else if (gamingAdminCategoryFilter.value === 'Lanzamientos') {
-      matchesCat = Boolean(game.badge && (game.badge.includes('LANZAMIENTO') || game.badge.includes('PREVENTA') || game.badge.includes('2026') || game.badge.includes('2025') || game.badge.includes('2024') || game.badge.includes('TOP') || game.badge.includes('MÁS VENDIDO') || game.badge.includes('FENÓMENO') || game.badge.includes('JUEGO DEL AÑO')))
-    } else {
-      matchesCat = game.category === gamingAdminCategoryFilter.value
-    }
-    const matchesSubcat = gamingAdminSubcategoryFilter.value === 'Todas' || !gamingAdminSubcategoryFilter.value || game.subcategory === gamingAdminSubcategoryFilter.value
-    const matchesPlatform = gamingAdminPlatformFilter.value === 'ALL' || (game.platform && game.platform.includes(gamingAdminPlatformFilter.value))
+    if (!matchesGamingCategoryFilter(game, gamingAdminCategoryFilter.value)) return false
+    const resolvedSub = game.subcategory || resolveNormalizedGamingTaxonomy(game).subcategory
+    const matchesSubcat = gamingAdminSubcategoryFilter.value === 'Todas' || !gamingAdminSubcategoryFilter.value || resolvedSub === gamingAdminSubcategoryFilter.value
+    const platFilter = gamingAdminPlatformFilter.value
+    const matchesPlatform = platFilter === 'ALL'
+      || (platFilter === 'PC' ? /\b(pc|steam)\b/i.test(String(game.platform || '')) : Boolean(game.platform && game.platform.toLowerCase().includes(platFilter.toLowerCase())))
     const matchesQ = smartSearchGamingMatch(game, gamingAdminSearch.value)
 
     // Filtro por Proveedor / Web Scrapeada específica
@@ -15922,12 +15911,17 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
                 <option value="PS5">PlayStation 5</option>
                 <option value="PS4">PlayStation 4</option>
                 <option value="PS3">PlayStation 3</option>
+                <option value="Xbox">Xbox</option>
+                <option value="Xbox Series X|S">Xbox Series X|S</option>
+                <option value="Nintendo Switch">Nintendo Switch</option>
+                <option value="Nintendo Switch 2">Nintendo Switch 2</option>
+                <option value="PC">PC / Steam</option>
               </select>
             </div>
             <div>
-              <label class="block text-xs font-bold text-slate-400 mb-1">Categoría</label>
+              <label class="block text-xs font-bold text-slate-400 mb-1">Categoría / Género</label>
               <select v-model="gamingNewForm.category" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2 text-white font-bold text-xs">
-                <option v-for="cat in adminStore.gamingCategories.filter(c => c !== 'Todas')" :key="cat" :value="cat">{{ cat }}</option>
+                <option v-for="cat in ['Acción & Aventura', 'Deportes', 'Lucha', 'Rol & Aventura', 'Survival Horror', 'Plataformas', 'Membresías']" :key="cat" :value="cat">{{ cat }}</option>
               </select>
             </div>
           </div>

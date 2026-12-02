@@ -1,6 +1,11 @@
 // Servicio de Parsing y Similitud Inteligente de Listas de Videojuegos
 // Soporta listas en texto plano o archivos .txt de proveedores mayoristas
 
+import {
+  inferGamingTaxonomy as _inferGamingTaxonomy,
+  inferGamingBadge as _inferGamingBadge
+} from './gamingTaxonomy.js'
+
 // Expansión de siglas y alias comunes en el mundo gamer
 const GAMING_ALIASES = [
   { regex: /\bmas\s+alla\s+de\s+gotham\b/gi, replace: () => 'beyond gotham' },
@@ -414,74 +419,13 @@ export function smartSearchGamingMatch(game, rawQuery) {
   return false
 }
 
-// Clasificación taxonómica automática de videojuegos
-export function inferGamingTaxonomy(title) {
-  const t = (title || '').toLowerCase()
-  let category = 'Acción & Aventura'
-  let subcategory = 'Aventura Cinematográfica'
-
-  // Deportes
-  if (t.includes('fc 2') || t.includes('fifa') || t.includes('pes') || t.includes('turismo') || t.includes('nba') || t.includes('f1') || t.includes('wwe') || t.includes('madden') || t.includes('deporte') || t.includes('racing') || t.includes('rally') || t.includes('forza') || t.includes('motogp') || t.includes('mx vs atv') || t.includes('wrc')) {
-    category = 'Deportes'
-    if (t.includes('fc') || t.includes('fifa') || t.includes('pes') || t.includes('tsubasa')) subcategory = 'Fútbol (FC / FIFA)'
-    else if (t.includes('turismo') || t.includes('f1') || t.includes('carrera') || t.includes('racing') || t.includes('rally') || t.includes('wrc') || t.includes('motogp')) subcategory = 'Carreras & Conducción'
-    else subcategory = 'Básquet & Lucha Libre'
-  }
-  // Lucha
-  else if (t.includes('kombat') || t.includes('dragon ball') || t.includes('sparking') || t.includes('tekken') || t.includes('street fighter') || t.includes('naruto') || t.includes('lucha') || t.includes('fight') || t.includes('budokai') || t.includes('guilty') || t.includes('ufc') || t.includes('king of fighters')) {
-    category = 'Lucha'
-    if (t.includes('dragon ball') || t.includes('naruto') || t.includes('sparking') || t.includes('anime')) subcategory = 'Anime Fighting'
-    else if (t.includes('kombat')) subcategory = 'Torneo & Mortal Kombat'
-    else subcategory = 'Combate 3D'
-  }
-  // Survival Horror
-  else if (t.includes('resident evil') || t.includes('silent hill') || t.includes('dead space') || t.includes('alan wake') || t.includes('terror') || t.includes('horror') || t.includes('outlast') || t.includes('evil within') || t.includes('dead island') || t.includes('dayz') || t.includes('the forest') || t.includes('quarry')) {
-    category = 'Survival Horror'
-    if (t.includes('silent hill') || t.includes('alan wake') || t.includes('evil within')) subcategory = 'Terror Psicológico'
-    else if (t.includes('resident evil') || t.includes('dead space') || t.includes('dead island') || t.includes('dayz')) subcategory = 'Zombies & Survival'
-    else subcategory = 'Misterio & Terror'
-  }
-  // Rol & Aventura
-  else if (t.includes('elden ring') || t.includes('hogwarts') || t.includes('wukong') || t.includes('cyberpunk') || t.includes('witcher') || t.includes('souls') || t.includes('final fantasy') || t.includes('baldurs') || t.includes('dune') || t.includes('skyrim') || t.includes('diablo') || t.includes('dragon age') || t.includes('blasphemous')) {
-    category = 'Rol & Aventura'
-    if (t.includes('elden ring') || t.includes('souls') || t.includes('wukong') || t.includes('blasphemous')) subcategory = 'Fantasía Oscura & Souls'
-    else if (t.includes('cyberpunk') || t.includes('dune') || t.includes('starfield')) subcategory = 'Sci-Fi RPG'
-    else subcategory = 'Mundos de Fantasía'
-  }
-  // Membresías
-  else if (t.includes('ps plus') || t.includes('playstation plus') || t.includes('membres') || t.includes('gift card') || t.includes('suscripcion') || t.includes('psn')) {
-    category = 'Membresías'
-    if (t.includes('deluxe')) subcategory = 'PlayStation Plus Deluxe'
-    else if (t.includes('extra')) subcategory = 'PlayStation Plus Extra'
-    else if (t.includes('essential')) subcategory = 'PlayStation Plus Essential'
-    else subcategory = 'Suscripciones Anuales'
-  }
-  // Plataformas
-  else if (t.includes('astro bot') || t.includes('crash') || t.includes('mario') || t.includes('sonic') || t.includes('minecraft') || t.includes('lego') || t.includes('rayman') || t.includes('sackboy') || t.includes('ratchet') || t.includes('overcooked') || t.includes('little nightmares')) {
-    category = 'Plataformas'
-    if (t.includes('lego')) subcategory = 'Lego & Animación'
-    else if (t.includes('minecraft') || t.includes('overcooked')) subcategory = 'Familiar & Coop'
-    else subcategory = 'Aventuras 3D'
-  }
-  // Acción & Aventura
-  else {
-    category = 'Acción & Aventura'
-    if (t.includes('gta') || t.includes('grand theft auto') || t.includes('red dead') || t.includes('mafia') || t.includes('yakuza') || t.includes('judgment') || t.includes('far cry') || t.includes('just cause')) subcategory = 'Mundo Abierto'
-    else if (t.includes('call of duty') || t.includes('battlefield') || t.includes('ghost recon') || t.includes('wolfenstein') || t.includes('doom') || t.includes('arma')) subcategory = 'Shooters & Bélico'
-    else if (t.includes('spider-man') || t.includes('batman') || t.includes('wolverine') || t.includes('marvel')) subcategory = 'Superhéroes'
-    else if (t.includes('god of war') || t.includes('last of us') || t.includes('death stranding') || t.includes('assassin') || t.includes('007') || t.includes('hitman') || t.includes('metal gear')) subcategory = 'Aventura Cinematográfica'
-    else subcategory = 'Acción General'
-  }
-
-  return { category, subcategory }
+// Clasificación taxonómica automática de videojuegos (unificada con gamingTaxonomy.js)
+export function inferGamingTaxonomy(title, platform = '', storeHints = []) {
+  return _inferGamingTaxonomy(title, platform, storeHints)
 }
 
-export function inferGamingBadge(cleanTitle) {
-  const t = (cleanTitle || '').toLowerCase()
-  if (t.includes('fc 27') || t.includes('fc 25') || t.includes('gta 5') || t.includes('gta v') || t.includes('wukong') || t.includes('black ops 6')) return '⚽ MÁS VENDIDO'
-  if (t.includes('astro bot') || t.includes('elden ring') || t.includes('god of war') || t.includes('last of us') || t.includes('silent hill 2')) return '🏆 JUEGO DEL AÑO'
-  if (t.includes('007') || t.includes('death stranding 2') || t.includes('wolverine') || t.includes('silent hill f') || t.includes('gta 6')) return '🔥 LANZAMIENTO EXCLUSIVO'
-  return '⭐️ PLAYSTATION OFICIAL'
+export function inferGamingBadge(cleanTitle, platform = '', categoryHint = '') {
+  return _inferGamingBadge(cleanTitle, platform, categoryHint)
 }
 
 export function resolveOfficialGameImage(title, existingCatalog = []) {

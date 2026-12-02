@@ -11,6 +11,7 @@ import { TRUST_METRICS } from '../services/customerReviewsData'
 import { computeReferrerRewardBreakdown, normalizePromoCode } from '../utils/marketing'
 import { parseComboDevices, formatComboDevicesLabel, calculateCustomComboQuote } from '../services/officialCombosData'
 import { getStreamingBrandMeta } from '../services/streamingBrandMeta'
+import { PUBLIC_GAMING_GENRE_CATEGORIES, matchesGamingCategoryFilter, resolveNormalizedGamingTaxonomy } from '../services/gamingTaxonomy'
 
 const SharePlaqueModal = defineAsyncComponent(() => import('../components/SharePlaqueModal.vue'))
 const GiveawaysSection = defineAsyncComponent(() => import('../components/GiveawaysSection.vue'))
@@ -1231,19 +1232,7 @@ const blackFridayGamesCount = computed(() => {
 })
 
 // Categorías / Géneros limpios (sin mezclar consolas en géneros)
-const cleanGamingCategories = computed(() => {
-  return [
-    'Todas',
-    '🔥 Lanzamientos & Top',
-    'Acción & Aventura',
-    'Deportes & Fútbol',
-    'Lucha & Combate',
-    'Rol & Aventura',
-    'Survival Horror',
-    'Plataformas',
-    'Membresías'
-  ]
-})
+const cleanGamingCategories = computed(() => PUBLIC_GAMING_GENRE_CATEGORIES)
 
 // Subcategorías dinámicas dependientes de la Plataforma y Categoría activa
 const matchesGamingPlatform = (game, filterKey) => {
@@ -1271,34 +1260,10 @@ const availableGamingSubcategories = computed(() => {
   list.forEach(game => {
     if (!game || game.hidden === true) return
     if (!matchesGamingPlatform(game, currentPlat)) return
+    if (!matchesGamingCategoryFilter(game, currentCat)) return
 
-    // 2. Filtro por género/categoría activa
-    let matchesCat = false
-    if (currentCat === 'Todas' || !currentCat) {
-      matchesCat = true
-    } else if (currentCat === '🔥 Lanzamientos & Top') {
-      matchesCat = Boolean(game.badge && (game.badge.includes('LANZAMIENTO') || game.badge.includes('PREVENTA') || game.badge.includes('2026') || game.badge.includes('2025') || game.badge.includes('TOP') || game.badge.includes('PLAYSTATION')))
-    } else if (currentCat === 'Acción & Aventura') {
-      matchesCat = game.category === 'Acción & Aventura'
-    } else if (currentCat === 'Deportes & Fútbol') {
-      matchesCat = game.category === 'Deportes' || Boolean(game.subcategory && (game.subcategory.includes('Fútbol') || game.subcategory.includes('Básquet') || game.subcategory.includes('Carreras')))
-    } else if (currentCat === 'Lucha & Combate') {
-      matchesCat = game.category === 'Lucha' || Boolean(game.subcategory && game.subcategory.includes('Combate'))
-    } else if (currentCat === 'Survival Horror') {
-      matchesCat = game.category === 'Survival Horror' || Boolean(game.subcategory && game.subcategory.includes('Zombies'))
-    } else if (currentCat === 'Rol & Aventura') {
-      matchesCat = game.category === 'Rol & Aventura' || Boolean(game.subcategory && game.subcategory.includes('Fantasía'))
-    } else if (currentCat === 'Plataformas') {
-      matchesCat = game.category === 'Plataformas' || Boolean(game.subcategory && game.subcategory.includes('Lego'))
-    } else if (currentCat === 'Membresías') {
-      matchesCat = game.category === 'Membresías' || Boolean(game.subcategory && game.subcategory.includes('PlayStation Plus'))
-    } else {
-      matchesCat = game.category === currentCat
-    }
-
-    if (matchesCat && game.subcategory) {
-      set.add(game.subcategory)
-    }
+    const sub = game.subcategory || resolveNormalizedGamingTaxonomy(game).subcategory
+    if (sub) set.add(sub)
   })
 
   return Array.from(set)
@@ -1350,33 +1315,12 @@ const filteredGamingProducts = computed(() => {
 
     if (!matchesGamingPlatform(game, gamingPlatformFilter.value)) return false
 
-    // Filtro de Género / Categoría Limpia
-    let matchesCat = false
-    if (selectedGamingCat.value === 'Todas' || !selectedGamingCat.value) {
-      matchesCat = true
-    } else if (selectedGamingCat.value === '🔥 Lanzamientos & Top') {
-      matchesCat = Boolean(game.badge && (game.badge.includes('LANZAMIENTO') || game.badge.includes('PREVENTA') || game.badge.includes('2026') || game.badge.includes('2025') || game.badge.includes('TOP') || game.badge.includes('PLAYSTATION')))
-    } else if (selectedGamingCat.value === 'Acción & Aventura') {
-      matchesCat = game.category === 'Acción & Aventura'
-    } else if (selectedGamingCat.value === 'Deportes & Fútbol') {
-      matchesCat = game.category === 'Deportes' || Boolean(game.subcategory && (game.subcategory.includes('Fútbol') || game.subcategory.includes('Básquet') || game.subcategory.includes('Carreras')))
-    } else if (selectedGamingCat.value === 'Lucha & Combate') {
-      matchesCat = game.category === 'Lucha' || Boolean(game.subcategory && game.subcategory.includes('Combate'))
-    } else if (selectedGamingCat.value === 'Survival Horror') {
-      matchesCat = game.category === 'Survival Horror' || Boolean(game.subcategory && game.subcategory.includes('Zombies'))
-    } else if (selectedGamingCat.value === 'Rol & Aventura') {
-      matchesCat = game.category === 'Rol & Aventura' || Boolean(game.subcategory && game.subcategory.includes('Fantasía'))
-    } else if (selectedGamingCat.value === 'Plataformas') {
-      matchesCat = game.category === 'Plataformas' || Boolean(game.subcategory && game.subcategory.includes('Lego'))
-    } else if (selectedGamingCat.value === 'Membresías') {
-      matchesCat = game.category === 'Membresías' || Boolean(game.subcategory && game.subcategory.includes('PlayStation Plus'))
-    } else {
-      matchesCat = game.category === selectedGamingCat.value
-    }
-    if (!matchesCat) return false
+    // Filtro de Género / Categoría Unificada
+    if (!matchesGamingCategoryFilter(game, selectedGamingCat.value)) return false
 
     // Filtro de Subcategoría Dinámica
-    const matchesSubcat = selectedGamingSubcat.value === 'Todas' || !selectedGamingSubcat.value || game.subcategory === selectedGamingSubcat.value
+    const sub = game.subcategory || resolveNormalizedGamingTaxonomy(game).subcategory
+    const matchesSubcat = selectedGamingSubcat.value === 'Todas' || !selectedGamingSubcat.value || sub === selectedGamingSubcat.value
     if (!matchesSubcat) return false
 
     // Búsqueda Inteligente por Nombre y Sinónimos

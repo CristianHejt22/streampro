@@ -1,4 +1,30 @@
-// Motor de Sincronización en Vivo y Persistencia Escalable del Catálogo Gamer (StreamePro)
+// Motor de Sincronización en Vivo No Invasiva y Persistencia Escalable del Catálogo Gamer (StreamePro)
+
+import {
+  ARGPLAY_SCRAPE_CATEGORIES,
+  JDA_SCRAPE_CATEGORIES,
+  TTG_SCRAPE_CATEGORIES,
+  PALEGAMES_SCRAPE_CATEGORIES,
+  sanitizeBrokenGamingText,
+  getPlatformBucket as getSyncPlatformBucket,
+  supportsSecondary as supportsSyncSecondary,
+  normalizeGameTitleStrict as normalizeTitleForSync,
+  cleanGameTokens as tokenizeTitleForSync,
+  inferGamingTaxonomy,
+  inferGamingBadge,
+  resolveNormalizedGamingTaxonomy
+} from './gamingTaxonomy.js'
+
+export {
+  ARGPLAY_SCRAPE_CATEGORIES,
+  JDA_SCRAPE_CATEGORIES,
+  TTG_SCRAPE_CATEGORIES,
+  PALEGAMES_SCRAPE_CATEGORIES,
+  getSyncPlatformBucket,
+  supportsSyncSecondary,
+  normalizeTitleForSync,
+  tokenizeTitleForSync
+}
 
 const IDB_NAME = 'streamepro_gaming_live_v1'
 const IDB_STORE = 'catalog'
@@ -6,101 +32,7 @@ const IDB_KEY = 'live_snapshot'
 
 const FALLBACK_GAME_IMG = 'https://images.unsplash.com/photo-1606813907291-d86efa9b94db?w=800&auto=format&fit=crop&q=80'
 
-export const JDA_SCRAPE_CATEGORIES = [
-  'juegos-digitales-ps5',
-  'juegos-digitales-ps4',
-  'juegos-digitales-ps3',
-  'nintendo-switch',
-  'nintendo-switch-2',
-  'xbox',
-  'membresias'
-]
-
-export const TTG_SCRAPE_CATEGORIES = [
-  'juegos-ps5',
-  'juegos-ps4',
-  'juegos-ps3',
-  'juegos-xbox',
-  'xbox-series-x-s',
-  'juegos-pc',
-  'nintendo-switch'
-]
-
-export function getSyncPlatformBucket(platform = '', title = '') {
-  const s = `${platform} ${title}`.toLowerCase()
-  if (s.includes('xbox')) return 'xbox'
-  if (s.includes('switch') || s.includes('nintendo')) return 'switch'
-  if (/\b(pc|steam)\b/i.test(s)) return 'pc'
-  if (s.includes('ps3') && !s.includes('ps4') && !s.includes('ps5')) return 'ps3'
-  return 'ps'
-}
-
-export function supportsSyncSecondary(platform = '') {
-  return getSyncPlatformBucket(platform) === 'ps'
-}
-
-function sanitizeSyncTitle(str = '') {
-  return String(str || '')
-    .replace(/\uFFFD\?/g, '')
-    .replace(/\uFFFD/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-export function normalizeTitleForSync(raw = '') {
-  if (!raw) return ''
-  return sanitizeSyncTitle(raw)
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[™®©\uFFFD?]/g, '')
-    .replace(/mas alla de gotham/gi, 'beyond gotham')
-    .replace(/\b(ii)\b/gi, '2')
-    .replace(/\b(iii)\b/gi, '3')
-    .replace(/\b(iv)\b/gi, '4')
-    .replace(/\b(v)\b/gi, '5')
-    .replace(/\b(vi)\b/gi, '6')
-    .replace(/grand theft auto\s*(v|5)?/gi, 'gta 5')
-    .replace(/(?:ea\s*sports\s*)?(?:fifa|fc)\s*(\d+)/gi, 'fc$1')
-    .replace(/the\s+last\s+of\s+us\s+part(?:e)?\s*(i|1)\b/gi, 'the last of us 1')
-    .replace(/the\s+last\s+of\s+us\s+part(?:e)?\s*(ii|2)\b/gi, 'the last of us 2')
-    .replace(/\b(ps5|ps4|ps3|nintendo|switch|xbox|one|series|steam|pc|digital|original|cuenta|primaria|primario|secundaria|secundario|edicion|edition|remastered|remake|standard|deluxe|gold|ultimate|complete|definitive|directors?\s*cut|next\s*gea?n|retro|bundle|pack|espanol|latino|subtitulado|gratis)\b/gi, ' ')
-    .replace(/[^a-z0-9]/g, '')
-    .trim()
-}
-
-export function tokenizeTitleForSync(raw = '') {
-  if (!raw) return []
-  return sanitizeSyncTitle(raw)
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[™®©\uFFFD?]/g, '')
-    .replace(/\b(ii)\b/gi, '2')
-    .replace(/\b(iii)\b/gi, '3')
-    .replace(/\b(iv)\b/gi, '4')
-    .replace(/\b(v)\b/gi, '5')
-    .replace(/\b(vi)\b/gi, '6')
-    .replace(/grand theft auto/gi, 'gta')
-    .replace(/(?:ea\s*sports\s*)?(?:fifa|fc)\s*(\d+)/gi, 'fc$1')
-    .replace(/\b(ps5|ps4|ps3|nintendo|switch|xbox|one|series|steam|pc|digital|original|cuenta|primaria|primario|secundaria|secundario|edicion|edition|remastered|remake|standard|deluxe|gold|ultimate|complete|definitive|directors?\s*cut|next\s*gea?n|retro|bundle|pack|espanol|latino|subtitulado)\b/gi, ' ')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter(t => t.length >= 2)
-}
-
-function inferBasicTaxonomy(title = '', platform = '') {
-  const t = `${title} ${platform}`.toLowerCase()
-  if (t.includes('xbox')) return { category: 'Xbox', subcategory: t.includes('series') ? 'Xbox Series X|S' : 'Xbox One' }
-  if (t.includes('switch') || t.includes('nintendo')) return { category: 'Nintendo Switch', subcategory: t.includes('switch 2') ? 'Nintendo Switch 2' : 'Nintendo Switch' }
-  if (/\b(pc|steam)\b/i.test(t) && !t.includes('ps4') && !t.includes('ps5')) return { category: 'PC', subcategory: 'PC / Steam Digital' }
-  if (t.includes('ps plus') || t.includes('playstation plus') || t.includes('membres') || t.includes('gift card')) return { category: 'Membresías', subcategory: 'Suscripciones & Tarjetas' }
-  if (t.includes('fc 2') || t.includes('fifa') || t.includes('nba') || t.includes('turismo') || t.includes('forza')) return { category: 'Deportes', subcategory: 'Fútbol (FC / FIFA)' }
-  if (t.includes('kombat') || t.includes('dragon ball') || t.includes('tekken') || t.includes('street fighter')) return { category: 'Lucha', subcategory: 'Combate 3D' }
-  if (t.includes('resident evil') || t.includes('silent hill') || t.includes('alan wake') || t.includes('dead space')) return { category: 'Survival Horror', subcategory: 'Zombies & Survival' }
-  if (t.includes('elden ring') || t.includes('hogwarts') || t.includes('wukong') || t.includes('cyberpunk') || t.includes('witcher')) return { category: 'Rol & Aventura', subcategory: 'Mundos de Fantasía' }
-  return { category: 'Acción & Aventura', subcategory: 'Acción General' }
-}
+const sanitizeSyncTitle = sanitizeBrokenGamingText
 
 function unpackScrapedItem(raw, fallbackSource = '', fallbackLabel = '') {
   if (!raw || typeof raw !== 'object') return null
@@ -111,7 +43,7 @@ function unpackScrapedItem(raw, fallbackSource = '', fallbackLabel = '') {
   if (!norm) return null
   const bucket = raw.bucket || raw.b || getSyncPlatformBucket(platform, title)
   const costPrimary = Number(raw.costPrimary ?? raw.c1 ?? 0) || 0
-  const allowSec = supportsSyncSecondary(platform)
+  const allowSec = supportsSyncSecondary(platform, title)
   const rawSec = Number(raw.costSecondary ?? raw.c2 ?? 0) || 0
   const costSecondary = allowSec ? (rawSec > 0 ? rawSec : (costPrimary > 0 ? Math.round(costPrimary * 0.55) : 0)) : 0
   if (costPrimary <= 0 && costSecondary <= 0) return null
@@ -123,6 +55,7 @@ function unpackScrapedItem(raw, fallbackSource = '', fallbackLabel = '') {
     norm,
     bucket,
     platform,
+    storeHints: Array.isArray(raw.storeHints) ? raw.storeHints : [],
     costPrimary,
     costSecondary,
     url: raw.url || '',
@@ -285,9 +218,18 @@ export function mergeLiveScrapedBatchesIntoCatalog(currentCatalog = [], sourceBa
         if (item.image && (!target.image || target.image.includes('unsplash.com'))) {
           target.image = item.image
         }
+        if (!target.category || ['Xbox', 'Nintendo Switch', 'Nintendo Switch 2', 'PC'].includes(target.category)) {
+          const updatedTax = inferGamingTaxonomy(target.title, target.platform, item.storeHints)
+          target.category = updatedTax.category
+          target.subcategory = updatedTax.subcategory
+        } else {
+          const normTax = resolveNormalizedGamingTaxonomy(target)
+          target.category = normTax.category
+          target.subcategory = normTax.subcategory
+        }
         if (item.isBlackFriday) target.isBlackFriday = true
       } else if (item.costPrimary > 100) {
-        const { category, subcategory } = inferBasicTaxonomy(item.title, item.platform)
+        const { category, subcategory } = inferGamingTaxonomy(item.title, item.platform, item.storeHints)
         let newId = `GAME-LIVE-${item.norm.slice(0, 12).toUpperCase()}`
         let sfx = 2
         while (usedIds.has(newId)) newId = `GAME-LIVE-${item.norm.slice(0, 10).toUpperCase()}-${sfx++}`
@@ -298,7 +240,7 @@ export function mergeLiveScrapedBatchesIntoCatalog(currentCatalog = [], sourceBa
           platform: item.platform || 'PS5',
           category,
           subcategory,
-          badge: item.isBlackFriday ? 'BLACK FRIDAY' : '⭐️ PLAYSTATION OFICIAL',
+          badge: item.isBlackFriday ? 'BLACK FRIDAY' : inferGamingBadge(item.title, item.platform),
           image: item.image && item.image.startsWith('http') ? item.image : FALLBACK_GAME_IMG,
           ...(item.isBlackFriday ? { isBlackFriday: true, offerPct: item.offerPct || 25 } : {}),
           providers: {
@@ -322,6 +264,8 @@ export function mergeLiveScrapedBatchesIntoCatalog(currentCatalog = [], sourceBa
   return { updatedCatalog, stats }
 }
 
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
 function normalizeScrapeUrl(raw = '') {
   const s = String(raw || '').trim()
   if (!s) return ''
@@ -340,8 +284,26 @@ function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
   const jobs = []
   if (isEnabled('pixeleros')) jobs.push({ sourceKey: 'pixeleros', sourceLabel: 'Pixeleros', query: 'source=pixeleros' })
   if (isEnabled('fusiongames')) jobs.push({ sourceKey: 'fusiongames', sourceLabel: 'Fusion Games', query: 'source=fusiongames' })
-  if (isEnabled('palegames')) jobs.push({ sourceKey: 'palegames', sourceLabel: 'Pale Games', query: 'source=palegames' })
-  if (isEnabled('argentinaplay')) jobs.push({ sourceKey: 'argentinaplay', sourceLabel: 'Argentina Play', query: 'source=argentinaplay' })
+  if (isEnabled('palegames')) {
+    PALEGAMES_SCRAPE_CATEGORIES.forEach(cat => {
+      jobs.push({
+        sourceKey: 'palegames',
+        sourceLabel: 'Pale Games',
+        label: `Pale Games (${cat.slug})`,
+        query: `source=palegames&cat=${encodeURIComponent(cat.slug)}`
+      })
+    })
+  }
+  if (isEnabled('argentinaplay')) {
+    ARGPLAY_SCRAPE_CATEGORIES.forEach(cat => {
+      jobs.push({
+        sourceKey: 'argentinaplay',
+        sourceLabel: 'Argentina Play',
+        label: `ArgPlay (${cat.slug})`,
+        query: `source=argentinaplay&cat=${encodeURIComponent(cat.slug)}`
+      })
+    })
+  }
   if (isEnabled('tutiendagamer')) {
     TTG_SCRAPE_CATEGORIES.forEach(cat => {
       jobs.push({
@@ -363,7 +325,7 @@ function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
         label: `JDA (${cat})`,
         isJdaFirstChunk: true,
         cat,
-        query: `source=juegosdigitalesargentina&cat=${encodeURIComponent(cat)}&pageStart=0&pageLimit=18`
+        query: `source=juegosdigitalesargentina&cat=${encodeURIComponent(cat)}&pageStart=0&pageLimit=12`
       })
     })
   }
@@ -393,9 +355,17 @@ function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
 
 export async function fetchLiveGamingScrapes(providerSites = [], onProgress = null, authToken = '', options = {}) {
   const sitesList = Array.isArray(providerSites) ? providerSites : []
-  const jobs = buildJobsForSites(sitesList, options)
+  const allJobs = buildJobsForSites(sitesList, options)
 
-  let totalJobs = jobs.length
+  // Agrupar trabajos en colas estrictas POR PROVEEDOR (1 solicitud simultánea por tienda, máx 2 tiendas a la vez)
+  const lanesMap = new Map()
+  allJobs.forEach(job => {
+    if (!lanesMap.has(job.sourceKey)) lanesMap.set(job.sourceKey, [])
+    lanesMap.get(job.sourceKey).push(job)
+  })
+  const providerQueues = Array.from(lanesMap.entries())
+
+  let totalJobs = allJobs.length
   let completedJobs = 0
   const batches = []
   const sourcesSucceeded = new Set()
@@ -416,7 +386,7 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
     }
   }
 
-  const runJob = async (job) => {
+  const runJob = async (job, queueRef) => {
     if (sourcesBlocked.has(job.sourceKey)) {
       completedJobs++
       emitProgress(job.label || job.sourceLabel)
@@ -430,10 +400,16 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
         headers,
         signal: AbortSignal.timeout(45000)
       })
+      if (res.status === 429 || res.status === 403 || res.status === 503) {
+        sourcesBlocked.add(job.sourceKey)
+        lastErrors[job.sourceKey] = `HTTP ${res.status} — pausa preventiva para no saturar`
+        return
+      }
       const json = await res.json().catch(() => null)
       if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`)
       if (json?.blockedByOrigin) {
         sourcesBlocked.add(job.sourceKey)
+        lastErrors[job.sourceKey] = `HTTP ${json.httpStatus || 403} / Timeout — circuito pausado para proteger el sitio`
         return
       }
       if (!json || (!json.scrapedLive && !json.success) || !Array.isArray(json.items)) {
@@ -451,35 +427,55 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
         lastErrors[job.sourceKey] = 'No se detectaron productos compatibles en la página.'
       }
 
-      if (job.isJdaFirstChunk && Number(json.totalPages) > 18) {
+      if (job.isJdaFirstChunk && Number(json.totalPages) > 12) {
         const tp = Number(json.totalPages)
-        for (let ps = 18; ps < tp; ps += 18) {
-          jobs.push({
+        for (let ps = 12; ps < tp; ps += 12) {
+          queueRef.push({
             sourceKey: 'juegosdigitalesargentina',
             sourceLabel: 'Juegos Digitales Argentina',
             label: `JDA (${job.cat} p${ps + 1})`,
-            query: `source=juegosdigitalesargentina&cat=${encodeURIComponent(job.cat)}&pageStart=${ps}&pageLimit=18`
+            query: `source=juegosdigitalesargentina&cat=${encodeURIComponent(job.cat)}&pageStart=${ps}&pageLimit=12`
           })
           totalJobs++
         }
       }
     } catch (err) {
-      console.warn(`[Sync Gaming] Fallo parcial en ${job.label || job.sourceLabel}:`, err?.message || err)
+      console.warn(`[Sync Gaming] Fallo suave en ${job.label || job.sourceLabel}:`, err?.message || err)
       sourcesFailed.add(job.sourceKey)
       lastErrors[job.sourceKey] = err?.message || 'Error de conexión'
+      if (/timeout|aborted/i.test(String(err?.message || '')) && !sourcesSucceeded.has(job.sourceKey)) {
+        sourcesBlocked.add(job.sourceKey)
+      }
     } finally {
       completedJobs++
       emitProgress(job.label || job.sourceLabel)
     }
   }
 
-  const activeWorkers = Array.from({ length: 4 }, async () => {
-    while (jobs.length > 0) {
-      const next = jobs.shift()
-      if (next) await runJob(next)
+  const runProviderLane = async ([_sourceKey, queue]) => {
+    for (let i = 0; i < queue.length; i++) {
+      const job = queue[i]
+      if (sourcesBlocked.has(job.sourceKey)) {
+        completedJobs++
+        emitProgress(job.label || job.sourceLabel)
+        continue
+      }
+      await runJob(job, queue)
+      if (i + 1 < queue.length && !sourcesBlocked.has(job.sourceKey)) {
+        await sleep(650)
+      }
+    }
+  }
+
+  // Como máximo 2 tiendas diferentes ejecutándose en paralelo; cada tienda va estrictamente en serie con pausa suave
+  const maxConcurrentProviders = Math.min(2, providerQueues.length || 1)
+  const providerWorkers = Array.from({ length: maxConcurrentProviders }, async () => {
+    while (providerQueues.length > 0) {
+      const nextLane = providerQueues.shift()
+      if (nextLane) await runProviderLane(nextLane)
     }
   })
-  await Promise.all(activeWorkers)
+  await Promise.all(providerWorkers)
 
   return {
     batches,

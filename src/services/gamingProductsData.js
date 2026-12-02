@@ -2,6 +2,13 @@
 // Proveedores: Argentina Play (argentinaplay.com.ar) y Juegos Digitales Argentina (juegosdigitalesargentina.com)
 // Regla: En la plataforma pública siempre se exhibe el MAYOR PRECIO entre ambos proveedores para cada modalidad (Primaria / Secundaria).
 
+import {
+  getPlatformBucket as _getPlatformBucket,
+  supportsSecondary as _supportsSecondary,
+  normalizeGameTitleStrict as _normalizeGameTitleStrict,
+  resolveNormalizedGamingTaxonomy
+} from './gamingTaxonomy.js'
+
 export const GAMING_PROVIDERS = {
   argentinaplay: {
     id: 'argentinaplay',
@@ -942,17 +949,11 @@ export const INITIAL_GAMING_PRODUCTS = [
 // Calcula el MAYOR PRECIO entre TODOS los sitios agregados y scrapeados habilitados para PVP,
 // e identifica tanto el sitio de mayor costo (base del PVP público) como el proveedor más conveniente para comprar.
 export function getPlatformBucket(platform = '', title = '') {
-  const s = `${platform} ${title}`.toLowerCase()
-  if (s.includes('xbox')) return 'xbox'
-  if (s.includes('switch') || s.includes('nintendo')) return 'switch'
-  if (/\b(pc|steam)\b/i.test(s)) return 'pc'
-  if (s.includes('ps3') && !s.includes('ps4') && !s.includes('ps5')) return 'ps3'
-  return 'ps'
+  return _getPlatformBucket(platform, title)
 }
 
-export function supportsSecondaryLicense(platform = '') {
-  const bucket = getPlatformBucket(platform)
-  return bucket === 'ps'
+export function supportsSecondaryLicense(platform = '', title = '') {
+  return _supportsSecondary(platform, title)
 }
 
 export function getPublicStoreBrand(platform = '') {
@@ -1133,9 +1134,12 @@ export function processGamingProduct(product, storeMarginPercent = 20, resellerC
   const primaryPriceLeaderKey = visibleProviderKey
   const secondaryPriceLeaderKey = visibleProviderKey
   const brand = getPublicStoreBrand(product.platform)
+  const resolvedTax = resolveNormalizedGamingTaxonomy(product)
 
   return {
     ...product,
+    category: resolvedTax.category,
+    subcategory: resolvedTax.subcategory,
     description: product.description || `Videojuego digital oficial para ${product.platform || 'PlayStation'}. Entrega garantizada y soporte técnico en consola.`,
     features: (Array.isArray(product.features) && product.features.length > 0)
       ? product.features
@@ -1200,15 +1204,7 @@ export function processGamingProduct(product, storeMarginPercent = 20, resellerC
 // FUNCIONES DE DEDUPLICACIÓN DE JUEGOS (SOLO MAYOR VALOR)
 // ========================================================
 export function normalizeGameTitle(title) {
-  if (!title) return ''
-  return title
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s*\((ps5|ps4|ps3|ps4\s*\/\s*ps5|xbox|switch|pc)\)\s*/gi, '')
-    .replace(/\b(ps5|ps4|ps3|nintendo\s*switch\s*2?|switch\s*2?|xbox\s*(?:one|series\s*x\/?s?)?|steam|pc|digital|original|primari[oa]|secundari[oa])\b/gi, '')
-    .replace(/[^a-z0-9]/gi, '')
-    .trim()
+  return _normalizeGameTitleStrict(title)
 }
 
 export function getGamePrice(g) {
