@@ -14,10 +14,12 @@ function isSafeExternalScrapeUrl(rawUrl) {
     const host = parsed.hostname.toLowerCase()
     if (
       host === 'localhost' ||
+      host === '0.0.0.0' ||
       host.startsWith('127.') ||
       host.startsWith('10.') ||
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
       host.endsWith('.local') ||
       host === '[::1]'
     ) {
@@ -55,7 +57,10 @@ export default async function handler(req, res) {
       return sendRateLimitResponse(res, scrapeLimit)
     }
 
-    if (req.query?.customUrl && (!isSafeExternalScrapeUrl(req.query.customUrl) || ((process.env.ADMIN_PASSWORD_HASH || '').trim() && !adminSession))) {
+    if (blockedExternalOrigin) {
+      return res.status(403).json({ error: 'Origen no autorizado para scraping.' })
+    }
+    if (req.query?.customUrl && !isSafeExternalScrapeUrl(req.query.customUrl)) {
       return res.status(403).json({ error: 'URL personalizada rechazada por política anti-SSRF.' })
     }
   }

@@ -322,10 +322,18 @@ export function mergeLiveScrapedBatchesIntoCatalog(currentCatalog = [], sourceBa
   return { updatedCatalog, stats }
 }
 
-export async function fetchLiveGamingScrapes(providerSites = [], onProgress = null) {
-  const sitesList = Array.isArray(providerSites) ? providerSites : []
+function normalizeScrapeUrl(raw = '') {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  if (/^(javascript|data|vbscript):/i.test(s)) return ''
+  if (/^https?:\/\//i.test(s)) return s
+  return `https://${s.replace(/^\/+/, '')}`
+}
+
+function buildJobsForSites(sitesList = [], { onlyProvided = false } = {}) {
   const isEnabled = (key) => {
     const found = sitesList.find(s => s && s.key === key)
+    if (onlyProvided) return Boolean(found && found.enabled !== false)
     return found ? found.enabled !== false : true
   }
 
@@ -360,7 +368,6 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
     })
   }
 
-  // Sitios personalizados agregados manualmente por Admin con URL
   const builtinKeys = new Set([
     'pixeleros',
     'fusiongames',
@@ -372,14 +379,21 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
     'mayorista_txt'
   ])
   sitesList.forEach(site => {
-    if (site && site.enabled !== false && !builtinKeys.has(site.key) && /^https?:\/\//i.test(site.url || '')) {
+    const cleanUrl = normalizeScrapeUrl(site?.url || '')
+    if (site && site.enabled !== false && !builtinKeys.has(site.key) && cleanUrl) {
       jobs.push({
         sourceKey: site.key,
         sourceLabel: site.name || site.key,
-        query: `source=${encodeURIComponent(site.key)}&customUrl=${encodeURIComponent(site.url)}&sourceLabel=${encodeURIComponent(site.name || site.key)}`
+        query: `source=${encodeURIComponent(site.key)}&customUrl=${encodeURIComponent(cleanUrl)}&sourceLabel=${encodeURIComponent(site.name || site.key)}`
       })
     }
   })
+  return jobs
+}
+
+export async function fetchLiveGamingScrapes(providerSites = [], onProgress = null, authToken = '', options = {}) {
+  const sitesList = Array.isArray(providerSites) ? providerSites : []
+  const jobs = buildJobsForSites(sitesList, options)
 
   let totalJobs = jobs.length
   let completedJobs = 0
@@ -387,6 +401,7 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
   const sourcesSucceeded = new Set()
   const sourcesFailed = new Set()
   const sourcesBlocked = new Set()
+  const lastErrors = {}
 
   const emitProgress = (currentLabel) => {
     if (typeof onProgress === 'function') {
@@ -409,16 +424,19 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
     }
     emitProgress(job.label || job.sourceLabel)
     try {
+      const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {}
       const res = await fetch(`/api/sync-gaming?scrape=true&${job.query}`, {
+        credentials: 'same-origin',
+        headers,
         signal: AbortSignal.timeout(45000)
       })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const json = await res.json()
+      const json = await res.json().catch(() => null)
+      if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`)
       if (json?.blockedByOrigin) {
         sourcesBlocked.add(job.sourceKey)
         return
       }
-      if (!json || !json.scrapedLive || !Array.isArray(json.items)) {
+      if (!json || (!json.scrapedLive && !json.success) || !Array.isArray(json.items)) {
         throw new Error(json?.error || 'Sin respuesta en vivo')
       }
       if (json.items.length > 0) {
@@ -428,9 +446,11 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
           items: json.items
         })
         sourcesSucceeded.add(job.sourceKey)
+      } else {
+        sourcesFailed.add(job.sourceKey)
+        lastErrors[job.sourceKey] = 'No se detectaron productos compatibles en la página.'
       }
 
-      // En JDA, encolar las páginas restantes en tramos de 18 páginas para evitar timeouts
       if (job.isJdaFirstChunk && Number(json.totalPages) > 18) {
         const tp = Number(json.totalPages)
         for (let ps = 18; ps < tp; ps += 18) {
@@ -446,13 +466,13 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
     } catch (err) {
       console.warn(`[Sync Gaming] Fallo parcial en ${job.label || job.sourceLabel}:`, err?.message || err)
       sourcesFailed.add(job.sourceKey)
+      lastErrors[job.sourceKey] = err?.message || 'Error de conexión'
     } finally {
       completedJobs++
       emitProgress(job.label || job.sourceLabel)
     }
   }
 
-  // Cola concurrente de hasta 4 peticiones simultáneas
   const activeWorkers = Array.from({ length: 4 }, async () => {
     while (jobs.length > 0) {
       const next = jobs.shift()
@@ -465,7 +485,27 @@ export async function fetchLiveGamingScrapes(providerSites = [], onProgress = nu
     batches,
     sourcesSucceeded: Array.from(sourcesSucceeded),
     sourcesFailed: Array.from(sourcesFailed).filter(k => !sourcesSucceeded.has(k) && !sourcesBlocked.has(k)),
-    sourcesBlocked: Array.from(sourcesBlocked).filter(k => !sourcesSucceeded.has(k))
+    sourcesBlocked: Array.from(sourcesBlocked).filter(k => !sourcesSucceeded.has(k)),
+    lastErrors
+  }
+}
+
+export async function fetchSingleSiteScrape(site, authToken = '', onProgress = null) {
+  if (!site || !site.key) {
+    return { batches: [], sourcesSucceeded: [], sourcesFailed: [], sourcesBlocked: [], lastErrors: { site: 'Sitio inválido' } }
+  }
+  const normalizedSite = {
+    ...site,
+    enabled: true,
+    url: normalizeScrapeUrl(site.url || '')
+  }
+  const singleRes = await fetchLiveGamingScrapes([normalizedSite], onProgress, authToken, { onlyProvided: true })
+  const batches = (singleRes.batches || []).filter(b => b.sourceKey === site.key)
+  const totalItems = batches.reduce((acc, b) => acc + (b.items?.length || 0), 0)
+  return {
+    ...singleRes,
+    batches,
+    totalItems
   }
 }
 

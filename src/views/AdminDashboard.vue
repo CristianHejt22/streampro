@@ -1423,23 +1423,35 @@ const newSiteForm = ref({
   shortName: '',
   url: '',
   whatsapp: '',
+  email: '',
+  telegram: '',
+  bankAlias: '',
+  discountPercent: 0,
+  deliveryEstimate: 'Inmediato',
   badge: '',
   includeInPvp: true,
-  notes: ''
+  notes: '',
+  txtListText: ''
 })
 const editingSiteKey = ref(null)
+const scrapingSiteKey = ref(null)
 const editingSiteForm = ref({
   name: '',
   shortName: '',
   url: '',
   whatsapp: '',
+  email: '',
+  telegram: '',
+  bankAlias: '',
+  discountPercent: 0,
+  deliveryEstimate: 'Inmediato',
   badge: '',
   includeInPvp: true,
   enabled: true,
   notes: ''
 })
 
-const handleAddGamingSite = () => {
+const handleAddGamingSite = async () => {
   if (!newSiteForm.value.name.trim()) {
     toast.add('Ingresa el nombre del sitio web o proveedor', 'error')
     return
@@ -1449,8 +1461,23 @@ const handleAddGamingSite = () => {
     toast.add(res.error, 'error')
     return
   }
-  toast.add(`✓ Sitio proveedor "${res.site.name}" agregado${res.site.includeInPvp ? ' e incluido en el cálculo de Mayor Costo para PVP' : ''}.`, 'success')
-  newSiteForm.value = { name: '', shortName: '', url: '', whatsapp: '', badge: '', includeInPvp: true, notes: '' }
+  await flushVaultWrites()
+  toast.add(`✓ Sitio/Proveedor "${res.site.name}" guardado${res.site.url ? ' y listo para scrapear' : ''}.`, 'success')
+  newSiteForm.value = {
+    name: '',
+    shortName: '',
+    url: '',
+    whatsapp: '',
+    email: '',
+    telegram: '',
+    bankAlias: '',
+    discountPercent: 0,
+    deliveryEstimate: 'Inmediato',
+    badge: '',
+    includeInPvp: true,
+    notes: '',
+    txtListText: ''
+  }
 }
 
 const startEditGamingSite = (site) => {
@@ -1460,6 +1487,11 @@ const startEditGamingSite = (site) => {
     shortName: site.shortName || '',
     url: site.url || '',
     whatsapp: site.whatsapp || '',
+    email: site.email || '',
+    telegram: site.telegram || '',
+    bankAlias: site.bankAlias || '',
+    discountPercent: Number(site.discountPercent || 0),
+    deliveryEstimate: site.deliveryEstimate || 'Inmediato',
     badge: site.badge || '',
     includeInPvp: site.includeInPvp !== false,
     enabled: site.enabled !== false,
@@ -1467,13 +1499,50 @@ const startEditGamingSite = (site) => {
   }
 }
 
-const saveEditGamingSite = () => {
+const saveEditGamingSite = async () => {
   if (!editingSiteKey.value) return
   const res = adminStore.updateGamingProviderSite(editingSiteKey.value, { ...editingSiteForm.value })
   if (res?.success) {
-    toast.add(`✓ Configuración actualizada para "${res.site.name}".`, 'success')
+    await flushVaultWrites()
+    toast.add(`✓ Datos guardados y sincronizados para "${res.site.name}".`, 'success')
     editingSiteKey.value = null
   }
+}
+
+const handleScrapeSingleSite = async (site) => {
+  if (!site) return
+  if (!site.url && site.key === 'mayorista_txt') {
+    openProviderTxtInBulkLoader(site)
+    return
+  }
+  if (!site.url) {
+    toast.add(`Primero agrega una URL válida para scrapear en "${site.name}" (botón ✏️).`, 'warning')
+    return
+  }
+  scrapingSiteKey.value = site.key
+  try {
+    const res = await adminStore.scrapeSingleGamingSite(site.key)
+    await flushVaultWrites()
+    if (res.success) {
+      toast.add(`🕷️ "${res.siteName}" scrapeado: ${res.scrapedCount} ítems leídos (${res.updatedGames} actualizados, ${res.newlyAdded} nuevos).`, 'success')
+    } else {
+      toast.add(`No se pudo extraer catálogo automático de ${site.name}: ${res.error}`, 'warning')
+    }
+  } finally {
+    scrapingSiteKey.value = null
+  }
+}
+
+const toggleGamePublicVisibility = async (game) => {
+  const nextHidden = !Boolean(game.hidden)
+  adminStore.setGamingProductVisibility(game.id, nextHidden)
+  await flushVaultWrites()
+  toast.add(
+    nextHidden
+      ? `🚫 "${game.title}" ocultado del catálogo público /juegos.`
+      : `👁️ "${game.title}" visible nuevamente en /juegos.`,
+    nextHidden ? 'info' : 'success'
+  )
 }
 
 const toggleSiteEnabled = (site) => {
@@ -1697,11 +1766,169 @@ const saveConvenePrice = () => {
 const bulkLoaderStep = ref('input') // 'input' | 'analyzed' | 'completed'
 const rawGamingListText = ref('')
 const bulkProviderConfig = ref({
-  name: 'Proveedor Ofertas',
+  providerKey: 'mayorista_txt',
+  name: 'Lista Ofertas TXT',
+  shortName: 'Lista TXT',
   whatsapp: '+54 9 11 4050-6070',
-  url: 'https://mayoristajuegos.com.ar',
+  url: '',
+  email: '',
+  telegram: '',
+  bankAlias: '',
+  discountPercent: 0,
+  deliveryEstimate: 'Inmediato',
+  notes: '',
+  listTitle: 'Lista Vigente',
+  txtListId: '',
   licenseType: 'primary'
 })
+
+const selectSavedProviderForTxt = (siteKey) => {
+  if (!siteKey || siteKey === '__new__') {
+    bulkProviderConfig.value = {
+      providerKey: '',
+      name: '',
+      shortName: '',
+      whatsapp: '+54 9 11 ',
+      url: '',
+      email: '',
+      telegram: '',
+      bankAlias: '',
+      discountPercent: 0,
+      deliveryEstimate: 'Inmediato',
+      notes: '',
+      listTitle: 'Lista Oficial',
+      txtListId: '',
+      licenseType: 'primary'
+    }
+    rawGamingListText.value = ''
+    return
+  }
+
+  const site = (adminStore.gamingProviderSites || []).find(s => s.key === siteKey)
+  const savedLists = adminStore.getProviderTxtLists(siteKey)
+  const latestTxt = savedLists[0] || null
+
+  bulkProviderConfig.value = {
+    providerKey: site?.key || siteKey,
+    name: site?.name || latestTxt?.providerName || siteKey,
+    shortName: site?.shortName || site?.name?.slice(0, 14) || '',
+    whatsapp: site?.whatsapp || '',
+    url: site?.url || '',
+    email: site?.email || '',
+    telegram: site?.telegram || '',
+    bankAlias: site?.bankAlias || '',
+    discountPercent: Number(latestTxt?.discountPercent ?? site?.discountPercent ?? 0),
+    deliveryEstimate: site?.deliveryEstimate || 'Inmediato',
+    notes: latestTxt?.notes || site?.notes || '',
+    listTitle: latestTxt?.listTitle || `Lista ${site?.name || siteKey}`,
+    txtListId: latestTxt?.id || '',
+    licenseType: latestTxt?.licenseType || 'primary'
+  }
+  if (latestTxt?.rawText) {
+    rawGamingListText.value = latestTxt.rawText
+  }
+}
+
+const openProviderTxtInBulkLoader = (site) => {
+  gamingAdminSubTab.value = 'bulk_loader'
+  bulkLoaderStep.value = 'input'
+  selectSavedProviderForTxt(site?.key || 'mayorista_txt')
+}
+
+const handleSaveProviderTxtOnly = async () => {
+  if (!bulkProviderConfig.value.name.trim()) {
+    toast.add('Ingresa el nombre del proveedor para guardar su lista TXT', 'error')
+    return
+  }
+  if (!rawGamingListText.value.trim()) {
+    toast.add('Pega o carga un archivo .txt antes de guardar', 'warning')
+    return
+  }
+  adminStore.ensureGamingProviderSitesLoaded()
+  let key = bulkProviderConfig.value.providerKey
+  const cleanName = bulkProviderConfig.value.name.trim()
+  if (!key) {
+    const resSite = adminStore.addGamingProviderSite({
+      name: cleanName,
+      shortName: bulkProviderConfig.value.shortName || cleanName.slice(0, 14),
+      url: bulkProviderConfig.value.url,
+      whatsapp: bulkProviderConfig.value.whatsapp,
+      email: bulkProviderConfig.value.email,
+      telegram: bulkProviderConfig.value.telegram,
+      bankAlias: bulkProviderConfig.value.bankAlias,
+      discountPercent: bulkProviderConfig.value.discountPercent,
+      deliveryEstimate: bulkProviderConfig.value.deliveryEstimate,
+      notes: bulkProviderConfig.value.notes
+    })
+    if (resSite?.site) {
+      key = resSite.site.key
+      bulkProviderConfig.value.providerKey = key
+    }
+  } else {
+    adminStore.updateGamingProviderSite(key, {
+      name: cleanName,
+      whatsapp: bulkProviderConfig.value.whatsapp,
+      url: bulkProviderConfig.value.url,
+      email: bulkProviderConfig.value.email,
+      telegram: bulkProviderConfig.value.telegram,
+      bankAlias: bulkProviderConfig.value.bankAlias,
+      discountPercent: Number(bulkProviderConfig.value.discountPercent || 0),
+      deliveryEstimate: bulkProviderConfig.value.deliveryEstimate,
+      notes: bulkProviderConfig.value.notes
+    })
+  }
+
+  const saved = adminStore.saveProviderTxtList({
+    id: bulkProviderConfig.value.txtListId || '',
+    providerKey: key,
+    providerName: cleanName,
+    listTitle: bulkProviderConfig.value.listTitle || `Lista ${cleanName}`,
+    rawText: rawGamingListText.value,
+    licenseType: bulkProviderConfig.value.licenseType,
+    discountPercent: bulkProviderConfig.value.discountPercent,
+    notes: bulkProviderConfig.value.notes
+  })
+  if (saved?.success && saved.entry) {
+    bulkProviderConfig.value.txtListId = saved.entry.id
+    await flushVaultWrites()
+    toast.add(`💾 Lista TXT y ficha de "${cleanName}" guardadas en Bóveda v3 (${saved.entry.lineCount} líneas).`, 'success')
+  }
+}
+
+const loadSavedTxtEntryIntoEditor = (entry) => {
+  if (!entry) return
+  selectSavedProviderForTxt(entry.providerKey)
+  bulkProviderConfig.value.txtListId = entry.id
+  bulkProviderConfig.value.listTitle = entry.listTitle || ''
+  bulkProviderConfig.value.licenseType = entry.licenseType || 'primary'
+  bulkProviderConfig.value.discountPercent = Number(entry.discountPercent || 0)
+  rawGamingListText.value = entry.rawText || ''
+  bulkLoaderStep.value = 'input'
+  toast.add(`📋 Lista "${entry.listTitle}" cargada en el editor (${entry.lineCount} líneas).`, 'info')
+}
+
+const downloadSavedTxtEntry = (entry) => {
+  if (!entry?.rawText) return
+  const blob = new Blob([entry.rawText], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${(entry.providerKey || 'lista').replace(/[^a-z0-9_-]/gi, '_')}.txt`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
+
+const deleteSavedTxtEntry = async (entry) => {
+  if (!entry) return
+  adminStore.deleteProviderTxtList(entry.id)
+  if (bulkProviderConfig.value.txtListId === entry.id) {
+    bulkProviderConfig.value.txtListId = ''
+  }
+  await flushVaultWrites()
+  toast.add(`🗑️ Lista TXT de "${entry.providerName}" eliminada.`, 'info')
+}
 const bulkTxtFileInput = ref(null)
 const isAnalyzingBulkList = ref(false)
 const isApplyingBulkBatch = ref(false)
@@ -1913,10 +2140,14 @@ const applyBulkBatchToCatalog = async () => {
 
   isApplyingBulkBatch.value = true
   try {
-    const res = adminStore.applyGamingBatchFromList(selectedItems, bulkProviderConfig.value)
+    const res = adminStore.applyGamingBatchFromList(selectedItems, {
+      ...bulkProviderConfig.value,
+      rawText: rawGamingListText.value
+    })
     if (res.error) throw new Error(res.error)
+    await flushVaultWrites()
 
-    toast.add(`✓ ¡Éxito! Se actualizaron ${res.updatedMatchesCount} coincidencias y se añadieron ${res.createdNewCount} nuevos juegos de "${bulkProviderConfig.value.name}".`, 'success')
+    toast.add(`✓ ¡Éxito! Se actualizaron ${res.updatedMatchesCount} coincidencias, se añadieron ${res.createdNewCount} juegos nuevos y quedó guardada la lista TXT de "${bulkProviderConfig.value.name}".`, 'success')
     bulkLoaderStep.value = 'completed'
   } catch (err) {
     console.error('Error aplicando lote de videojuegos:', err)
@@ -12347,6 +12578,14 @@ const deletePackageItem = (pkgId) => {
                     </button>
                     <button 
                       type="button" 
+                      @click="toggleGamePublicVisibility(game)"
+                      :class="['px-2 py-1 rounded font-bold text-[10px] border transition cursor-pointer', game.hidden ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700']"
+                      :title="game.hidden ? 'Oculto en /juegos (clic para mostrar)' : 'Visible en /juegos (clic para ocultar)'"
+                    >
+                      {{ game.hidden ? '🚫 Oculto' : '👁️' }}
+                    </button>
+                    <button 
+                      type="button" 
                       @click="openGamingPriceEdit(game)"
                       class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[10px] transition cursor-pointer"
                       title="Editar cotizaciones multi-sitio"
@@ -12484,6 +12723,14 @@ const deletePackageItem = (pkgId) => {
                 title="Convenir Precio"
               >
                 <span>🤝 Convenir</span>
+              </button>
+              <button 
+                type="button" 
+                @click="toggleGamePublicVisibility(game)"
+                :class="['py-2 px-2 rounded-xl font-bold text-xs border transition cursor-pointer active:scale-95', game.hidden ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700']"
+                :title="game.hidden ? 'Oculto en web (clic para mostrar)' : 'Visible en web (clic para ocultar)'"
+              >
+                {{ game.hidden ? '🚫' : '👁️' }}
               </button>
               <button 
                 type="button" 
@@ -12927,10 +13174,99 @@ const deletePackageItem = (pkgId) => {
           </div>
         </div>
 
+        <!-- 📚 BIBLIOTECA DE LISTAS .TXT GUARDADAS POR PROVEEDOR -->
+        <div class="bg-[#020617] border border-slate-800 p-5 rounded-3xl space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+            <div>
+              <h4 class="text-sm sm:text-base font-black text-white flex items-center gap-2">
+                <span>📚</span>
+                <span>Listas .TXT Guardadas por Proveedor ({{ adminStore.gamingProviderTxtLists.length }})</span>
+              </h4>
+              <p class="text-[11px] text-slate-400">
+                Cada lista queda almacenada en Vault con WhatsApp, Telegram, Alias, Tiempo de Entrega y Descuentos para re-importar o descargar al instante.
+              </p>
+            </div>
+          </div>
+
+          <div v-if="adminStore.gamingProviderTxtLists.length === 0" class="text-xs text-slate-400 bg-slate-900/50 border border-dashed border-slate-700 rounded-2xl p-4 text-center">
+            Todavía no hay listas .TXT guardadas. Completa los datos del proveedor abajo y presiona <strong class="text-emerald-300">💾 Guardar Lista .TXT</strong> o <strong class="text-indigo-300">🔍 Analizar</strong>.
+          </div>
+
+          <div v-else class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            <div
+              v-for="entry in adminStore.gamingProviderTxtLists"
+              :key="entry.id"
+              class="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 hover:border-indigo-500/40 transition flex flex-col justify-between gap-3"
+            >
+              <div class="space-y-1.5">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <div class="text-xs font-black text-white">{{ entry.providerName }}</div>
+                    <div class="text-[11px] text-indigo-300 font-bold">{{ entry.listTitle || 'Lista Mayorista' }}</div>
+                  </div>
+                  <span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-mono font-bold shrink-0">
+                    {{ entry.lineCount || 0 }} líneas
+                  </span>
+                </div>
+                <div class="flex flex-wrap gap-1.5 text-[10px] font-mono text-slate-400">
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                    {{ entry.licenseType === 'secondary' ? '⚡ Secundaria' : '⭐ Primaria' }}
+                  </span>
+                  <span v-if="entry.whatsapp" class="px-1.5 py-0.5 rounded bg-emerald-950/50 text-emerald-300 border border-emerald-500/30">
+                    💬 {{ entry.whatsapp }}
+                  </span>
+                  <span v-if="entry.discountPercent" class="px-1.5 py-0.5 rounded bg-amber-950/50 text-amber-300 border border-amber-500/30">
+                    -{{ entry.discountPercent }}%
+                  </span>
+                  <span v-if="entry.bankAlias" class="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">
+                    🏦 {{ entry.bankAlias }}
+                  </span>
+                </div>
+                <p v-if="entry.notes" class="text-[10px] text-slate-400 line-clamp-2 italic">
+                  {{ entry.notes }}
+                </p>
+              </div>
+              <div class="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  @click="loadSavedTxtEntryIntoEditor(entry, true)"
+                  class="flex-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 text-[10px] font-bold transition cursor-pointer"
+                >
+                  🔍 Cargar y Analizar
+                </button>
+                <button
+                  type="button"
+                  @click="loadSavedTxtEntryIntoEditor(entry, false)"
+                  class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold transition cursor-pointer"
+                  title="Editar texto y datos del proveedor"
+                >
+                  ✏️
+                </button>
+                <button
+                  type="button"
+                  @click="downloadSavedTxtEntry(entry)"
+                  class="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold transition cursor-pointer"
+                  title="Descargar archivo .txt"
+                >
+                  ⬇️ .TXT
+                </button>
+                <button
+                  type="button"
+                  @click="deleteSavedTxtEntry(entry.id)"
+                  class="px-2 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 text-rose-300 border border-rose-500/30 text-[10px] font-bold transition cursor-pointer"
+                  title="Eliminar lista guardada"
+                >
+                  🗑️
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- PASO 1: Configuración de Proveedor y Entrada de Lista -->
         <div v-if="bulkLoaderStep === 'input'" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <!-- Columna Izquierda: Datos del Proveedor Mayorista -->
-          <div class="lg:col-span-5 bg-[#020617] border border-slate-800 p-6 rounded-3xl space-y-5">
+          <div class="lg:col-span-5 bg-[#020617] border border-slate-800 p-6 rounded-3xl space-y-4">
             <div class="flex items-center justify-between pb-3 border-b border-slate-800">
               <h4 class="text-base font-black text-white flex items-center gap-2">
                 <span>🏢</span>
@@ -12941,74 +13277,142 @@ const deletePackageItem = (pkgId) => {
               </span>
             </div>
 
-            <!-- Nombre del Proveedor -->
-            <div class="space-y-1.5">
-              <label class="text-xs font-bold text-slate-300">Nombre del Proveedor / Mayorista:</label>
-              <input 
-                v-model="bulkProviderConfig.name" 
-                type="text" 
-                placeholder="Ej: Argentina Play, JDA, Distribuidor Ofertas..."
-                class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white text-xs font-bold outline-none focus:border-blue-500"
+            <!-- Selector de Proveedor Guardado -->
+            <div class="space-y-1">
+              <label class="text-[11px] font-bold text-indigo-300">Cargar Proveedor Guardado:</label>
+              <select
+                v-model="bulkProviderConfig.siteKey"
+                @change="selectSavedProviderForTxt($event.target.value)"
+                class="w-full bg-slate-900 border border-indigo-500/40 rounded-xl p-2.5 text-white text-xs font-bold outline-none focus:border-indigo-400"
               >
-              <div class="flex flex-wrap gap-1.5 pt-1">
-                <span class="text-[10px] text-slate-400 mr-1 self-center">Rápidos:</span>
-                <button 
-                  v-for="pName in ['Argentina Play', 'Juegos Digitales Argentina', 'Proveedor Ofertas']" 
-                  :key="pName"
-                  type="button"
-                  @click="bulkProviderConfig.name = pName"
-                  class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-mono transition cursor-pointer"
+                <option value="">-- Nuevo / Personalizado --</option>
+                <option
+                  v-for="site in adminStore.gamingProviderSites"
+                  :key="site.key"
+                  :value="site.key"
                 >
-                  {{ pName }}
-                </button>
+                  {{ site.name }} ({{ site.whatsapp || site.url || site.key }})
+                </option>
+              </select>
+            </div>
+
+            <!-- Nombre + Título de Lista -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="text-xs font-bold text-slate-300">Nombre del Proveedor *</label>
+                <input
+                  v-model="bulkProviderConfig.name"
+                  type="text"
+                  placeholder="Ej: Argentina Play, JDA..."
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs font-bold outline-none focus:border-blue-500"
+                >
+              </div>
+              <div class="space-y-1">
+                <label class="text-xs font-bold text-slate-300">Título / Etiqueta Lista .TXT</label>
+                <input
+                  v-model="bulkProviderConfig.listTitle"
+                  type="text"
+                  placeholder="Ej: Ofertas Black Friday PS5"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs outline-none focus:border-indigo-500"
+                >
               </div>
             </div>
 
-            <!-- WhatsApp del Proveedor -->
-            <div class="space-y-1.5">
-              <label class="text-xs font-bold text-slate-300">Número de WhatsApp del Proveedor:</label>
-              <div class="relative">
-                <span class="absolute left-3 top-3 text-emerald-400 text-xs">💬</span>
-                <input 
-                  v-model="bulkProviderConfig.whatsapp" 
-                  type="text" 
-                  placeholder="Ej: +54 9 11 4050-6070"
-                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 pl-8 text-white text-xs font-mono font-bold outline-none focus:border-emerald-500"
+            <!-- WhatsApp + Telegram -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="text-xs font-bold text-slate-300">WhatsApp del Proveedor</label>
+                <input
+                  v-model="bulkProviderConfig.whatsapp"
+                  type="text"
+                  placeholder="+54 9 11 4050-6070"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs font-mono font-bold outline-none focus:border-emerald-500"
                 >
               </div>
-              <p class="text-[10px] text-slate-400">Permite contactar al proveedor directamente al realizar el pedido.</p>
+              <div class="space-y-1">
+                <label class="text-xs font-bold text-slate-300">Telegram / Email</label>
+                <input
+                  v-model="bulkProviderConfig.telegram"
+                  type="text"
+                  placeholder="@canal_proveedor o mail"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs font-mono outline-none focus:border-sky-500"
+                >
+              </div>
             </div>
 
-            <!-- Página Web del Proveedor -->
-            <div class="space-y-1.5">
-              <label class="text-xs font-bold text-slate-300">Página Web o Enlace Oficial:</label>
-              <div class="relative">
-                <span class="absolute left-3 top-3 text-blue-400 text-xs">🌐</span>
-                <input 
-                  v-model="bulkProviderConfig.url" 
-                  type="url" 
+            <!-- Web + Alias Bancario / CBU -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="text-xs font-bold text-slate-300">Página Web Oficial</label>
+                <input
+                  v-model="bulkProviderConfig.url"
+                  type="url"
                   placeholder="https://..."
-                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 pl-8 text-white text-xs font-mono outline-none focus:border-blue-500"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs font-mono outline-none focus:border-blue-500"
                 >
               </div>
+              <div class="space-y-1">
+                <label class="text-xs font-bold text-slate-300">Alias Bancario / CVU</label>
+                <input
+                  v-model="bulkProviderConfig.bankAlias"
+                  type="text"
+                  placeholder="alias.proveedor.mp"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs font-mono outline-none focus:border-cyan-500"
+                >
+              </div>
+            </div>
+
+            <!-- Descuento % + Demora de Entrega -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="space-y-1">
+                <label class="text-xs font-bold text-slate-300">Desc. Acordado (%)</label>
+                <input
+                  v-model.number="bulkProviderConfig.discountPercent"
+                  type="number"
+                  min="0"
+                  max="80"
+                  placeholder="0"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs font-mono outline-none focus:border-amber-500"
+                >
+              </div>
+              <div class="space-y-1">
+                <label class="text-xs font-bold text-slate-300">Tiempo de Entrega</label>
+                <input
+                  v-model="bulkProviderConfig.deliveryEstimate"
+                  type="text"
+                  placeholder="Ej: 10-25 min / Inmediata"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs outline-none focus:border-indigo-500"
+                >
+              </div>
+            </div>
+
+            <!-- Notas Operativas / Condiciones -->
+            <div class="space-y-1">
+              <label class="text-xs font-bold text-slate-300">Notas Comerciales / Reglas / Horario</label>
+              <textarea
+                v-model="bulkProviderConfig.notes"
+                rows="2"
+                placeholder="Ej: Solo transferencia sin recargo, soporte 10-22hs, garantía 12 meses..."
+                class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-xs outline-none focus:border-indigo-500 resize-y"
+              ></textarea>
             </div>
 
             <!-- Modalidad de Licencia a Convenir -->
             <div class="space-y-2 pt-2 border-t border-slate-800">
               <label class="text-xs font-bold text-slate-300">Aplicar precios de la lista como:</label>
               <div class="grid grid-cols-2 gap-2">
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   @click="bulkProviderConfig.licenseType = 'primary'"
-                  :class="['p-3 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer', bulkProviderConfig.licenseType === 'primary' ? 'bg-indigo-600/20 border-indigo-500 text-white' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white']"
+                  :class="['p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-0.5 cursor-pointer', bulkProviderConfig.licenseType === 'primary' ? 'bg-indigo-600/20 border-indigo-500 text-white' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white']"
                 >
                   <span>⭐️ Cuenta Primaria</span>
                   <span class="text-[10px] text-slate-400 font-normal">Costo Base Primaria</span>
                 </button>
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   @click="bulkProviderConfig.licenseType = 'secondary'"
-                  :class="['p-3 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 cursor-pointer', bulkProviderConfig.licenseType === 'secondary' ? 'bg-amber-600/20 border-amber-500 text-white' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white']"
+                  :class="['p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-0.5 cursor-pointer', bulkProviderConfig.licenseType === 'secondary' ? 'bg-amber-600/20 border-amber-500 text-white' : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white']"
                 >
                   <span>⚡️ Cuenta Secundaria</span>
                   <span class="text-[10px] text-slate-400 font-normal">Costo Base Secundaria</span>
@@ -13031,41 +13435,49 @@ const deletePackageItem = (pkgId) => {
                   <span>📝</span>
                   <span>Lista de Videojuegos & Precios</span>
                 </h4>
-                <p class="text-xs text-slate-400">Pega tu lista o sube un archivo .txt con títulos y precios.</p>
+                <p class="text-xs text-slate-400">Pega tu lista, sube un .txt y guárdala por proveedor en Vault.</p>
               </div>
 
               <!-- Input de Archivo .TXT -->
-              <div class="flex items-center gap-2">
-                <input 
-                  type="file" 
-                  ref="bulkTxtFileInput" 
-                  accept=".txt" 
-                  @change="handleBulkTxtFileUpload" 
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  type="file"
+                  ref="bulkTxtFileInput"
+                  accept=".txt"
+                  @change="handleBulkTxtFileUpload"
                   class="hidden"
                 >
-                <button 
-                  type="button" 
-                  @click="bulkTxtFileInput.click()" 
+                <button
+                  type="button"
+                  @click="bulkTxtFileInput.click()"
                   class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition flex items-center gap-1 shadow cursor-pointer"
                 >
                   <span>📁 Subir .TXT</span>
                 </button>
-                <button 
-                  type="button" 
-                  @click="loadExampleTxtList" 
+                <button
+                  type="button"
+                  @click="loadExampleTxtList"
                   class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
                   title="Cargar la lista de ejemplo con 197 juegos"
                 >
                   <span>⚡️ Cargar Ejemplo</span>
+                </button>
+                <button
+                  type="button"
+                  @click="handleSaveProviderTxtOnly"
+                  :disabled="!rawGamingListText.trim()"
+                  class="px-3 py-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 disabled:opacity-40 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                >
+                  <span>💾 Guardar Lista .TXT</span>
                 </button>
               </div>
             </div>
 
             <!-- Textarea de Entrada -->
             <div class="space-y-2">
-              <textarea 
-                v-model="rawGamingListText" 
-                rows="16" 
+              <textarea
+                v-model="rawGamingListText"
+                rows="16"
                 placeholder="Pega aquí la lista de ofertas del proveedor. Ejemplo:
 
 OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
@@ -13080,10 +13492,10 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
               ></textarea>
               <div class="flex items-center justify-between text-xs text-slate-400">
                 <span>{{ rawGamingListText ? rawGamingListText.split('\n').filter(l => l.trim()).length : 0 }} líneas en total</span>
-                <button 
-                  v-if="rawGamingListText" 
-                  @click="rawGamingListText = ''" 
-                  type="button" 
+                <button
+                  v-if="rawGamingListText"
+                  @click="rawGamingListText = ''"
+                  type="button"
                   class="text-rose-400 hover:underline cursor-pointer"
                 >
                   Limpiar texto
@@ -13091,16 +13503,25 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
               </div>
             </div>
 
-            <!-- Botón de Acción: Analizar con Similitud Inteligente -->
-            <div class="pt-2">
-              <button 
-                type="button" 
-                @click="analyzeGamingList" 
+            <!-- Botones de Acción: Guardar TXT o Analizar y Aplicar -->
+            <div class="pt-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <button
+                type="button"
+                @click="handleSaveProviderTxtOnly"
+                :disabled="!rawGamingListText.trim()"
+                class="py-3.5 px-4 rounded-2xl bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 disabled:opacity-40 text-emerald-200 font-black text-xs transition flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span>💾</span>
+                <span>Guardar Solo .TXT</span>
+              </button>
+              <button
+                type="button"
+                @click="analyzeGamingList"
                 :disabled="isAnalyzingBulkList || !rawGamingListText.trim()"
-                class="w-full py-4 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 disabled:opacity-40 text-white font-black text-sm transition shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 cursor-pointer"
+                class="sm:col-span-2 py-3.5 px-4 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 disabled:opacity-40 text-white font-black text-sm transition shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 cursor-pointer"
               >
                 <span :class="{'animate-spin inline-block': isAnalyzingBulkList}">🔍</span>
-                <span>{{ isAnalyzingBulkList ? 'Analizando Similitudes y Omitiendo Avisos...' : 'Analizar Lista con Similitud Inteligente' }}</span>
+                <span>{{ isAnalyzingBulkList ? 'Analizando Similitudes y Omitiendo Avisos...' : 'Guardar .TXT y Analizar con Similitud Inteligente' }}</span>
               </button>
             </div>
           </div>
@@ -13568,25 +13989,49 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
         <div class="bg-[#020617] border border-teal-500/30 rounded-3xl p-5 sm:p-6 space-y-4">
           <h4 class="text-sm font-black text-white flex items-center gap-2">
             <span>➕</span>
-            <span>Agregar Nuevo Sitio Web o Proveedor Mayorista</span>
+            <span>Agregar Nueva Página Web a Scrapear o Proveedor con Lista .TXT</span>
           </h4>
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Nombre del Sitio / Proveedor *</label>
-              <input v-model="newSiteForm.name" type="text" placeholder="Ej: Eneba / G2A / Proveedor Norte" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white font-bold outline-none focus:border-teal-500">
+              <input v-model="newSiteForm.name" type="text" placeholder="Ej: Tienda Gamer Sur" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white font-bold outline-none focus:border-teal-500">
             </div>
             <div>
               <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Alias Corto</label>
-              <input v-model="newSiteForm.shortName" type="text" placeholder="Ej: Eneba / Norte" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-teal-500">
+              <input v-model="newSiteForm.shortName" type="text" placeholder="Ej: GamerSur" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-teal-500">
             </div>
             <div>
-              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Sitio Web (URL)</label>
-              <input v-model="newSiteForm.url" type="text" placeholder="https://..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-teal-500">
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Página Web a Scrapear (URL)</label>
+              <input v-model="newSiteForm.url" type="text" placeholder="tiendagamersur.com.ar o https://..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white font-mono outline-none focus:border-teal-500">
             </div>
             <div>
-              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">WhatsApp Contacto (Opcional)</label>
-              <input v-model="newSiteForm.whatsapp" type="text" placeholder="+54 9 11 ..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-teal-500">
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">WhatsApp Proveedor</label>
+              <input v-model="newSiteForm.whatsapp" type="text" placeholder="+54 9 11 ..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white font-mono outline-none focus:border-teal-500">
             </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Telegram / Email</label>
+              <input v-model="newSiteForm.telegram" type="text" placeholder="@proveedor o mail@..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-teal-500">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Alias / CBU para Pagarle</label>
+              <input v-model="newSiteForm.bankAlias" type="text" placeholder="ALIAS.PROVEEDOR.MP" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white font-mono outline-none focus:border-teal-500">
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Descuento (%) / Demora</label>
+              <div class="grid grid-cols-2 gap-1.5">
+                <input v-model.number="newSiteForm.discountPercent" type="number" min="0" max="90" placeholder="0%" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white font-mono outline-none focus:border-teal-500">
+                <input v-model="newSiteForm.deliveryEstimate" type="text" placeholder="Inmediato" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-teal-500">
+              </div>
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Notas Comerciales</label>
+              <input v-model="newSiteForm.notes" type="text" placeholder="Horarios, condiciones, referencias..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white outline-none focus:border-teal-500">
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">Lista .TXT inicial del proveedor (Opcional — se guarda en su ficha)</label>
+            <textarea v-model="newSiteForm.txtListText" rows="2" placeholder="Opcional: pega aquí líneas de precios del proveedor para dejar su primera lista .TXT guardada..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white font-mono outline-none focus:border-teal-500"></textarea>
           </div>
 
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
@@ -13600,7 +14045,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
               @click="handleAddGamingSite"
               class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-black text-xs shadow transition cursor-pointer shrink-0"
             >
-              ➕ Guardar Sitio Proveedor
+              ➕ Guardar Página & Proveedor
             </button>
           </div>
         </div>
@@ -13623,9 +14068,15 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
                       {{ site.badge || site.name }}
                     </span>
                     <span v-if="!site.isDefault" class="text-[9px] bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded font-bold border border-teal-500/30">Custom</span>
+                    <span v-if="site.lastTxtCount > 0" class="text-[9px] bg-emerald-500/15 text-emerald-300 px-1.5 py-0.5 rounded font-mono border border-emerald-500/30">📋 {{ site.lastTxtCount }} TXT</span>
                   </div>
                   <h4 class="text-base font-black text-white mt-2 truncate">{{ site.name }}</h4>
                   <p class="text-[11px] text-slate-400 line-clamp-1" :title="site.notes">{{ site.notes || 'Sitio proveedor gaming' }}</p>
+                  <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-400 font-mono mt-1">
+                    <span v-if="site.whatsapp" class="text-emerald-300">💬 {{ site.whatsapp }}</span>
+                    <span v-if="site.bankAlias" class="text-sky-300">💳 {{ site.bankAlias }}</span>
+                    <span v-if="site.telegram || site.email" class="text-indigo-300">✈️ {{ site.telegram || site.email }}</span>
+                  </div>
                 </div>
 
                 <div class="flex items-center gap-1 shrink-0">
@@ -13633,7 +14084,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
                     type="button"
                     @click="editingSiteKey === site.key ? (editingSiteKey = null) : startEditGamingSite(site)"
                     class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
-                    title="Editar datos del sitio"
+                    title="Editar datos completos del sitio/proveedor"
                   >
                     ✏️
                   </button>
@@ -13654,12 +14105,17 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
                 <input v-model="editingSiteForm.name" type="text" placeholder="Nombre" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white font-bold">
                 <div class="grid grid-cols-2 gap-2">
                   <input v-model="editingSiteForm.shortName" type="text" placeholder="Alias corto" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white">
-                  <input v-model="editingSiteForm.whatsapp" type="text" placeholder="WhatsApp" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white">
+                  <input v-model="editingSiteForm.whatsapp" type="text" placeholder="WhatsApp" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white font-mono">
                 </div>
-                <input v-model="editingSiteForm.url" type="text" placeholder="https://..." class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white">
+                <input v-model="editingSiteForm.url" type="text" placeholder="URL a scrapear (https://...)" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white font-mono">
+                <div class="grid grid-cols-2 gap-2">
+                  <input v-model="editingSiteForm.telegram" type="text" placeholder="Telegram / Email" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white">
+                  <input v-model="editingSiteForm.bankAlias" type="text" placeholder="Alias / CBU Pago" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white font-mono">
+                </div>
+                <input v-model="editingSiteForm.notes" type="text" placeholder="Notas comerciales / entrega" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white">
                 <div class="flex justify-end gap-2 pt-1">
                   <button type="button" @click="editingSiteKey = null" class="px-3 py-1 rounded-lg bg-slate-800 text-slate-300 font-bold cursor-pointer">Cancelar</button>
-                  <button type="button" @click="saveEditGamingSite" class="px-3 py-1 rounded-lg bg-emerald-600 text-white font-black cursor-pointer">Guardar</button>
+                  <button type="button" @click="saveEditGamingSite" class="px-3 py-1 rounded-lg bg-emerald-600 text-white font-black cursor-pointer">Guardar Datos</button>
                 </div>
               </div>
 
@@ -13714,23 +14170,53 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
               </div>
             </div>
 
-            <!-- Pie de Tarjeta -->
-            <div class="flex items-center justify-between gap-2 pt-3 border-t border-slate-800">
-              <button
-                type="button"
-                @click="jumpToSiteInComparison(site.key)"
-                class="flex-1 py-2 px-3 rounded-xl bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 text-xs font-bold transition cursor-pointer"
-              >
-                🔍 Ver {{ site.count }} juegos
-              </button>
-              <a
-                v-if="site.url"
-                :href="site.url"
-                target="_blank"
-                class="py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 text-xs font-bold transition"
-              >
-                Web ↗
-              </a>
+            <!-- Pie de Tarjeta con Scrapeo Individual y Lista TXT -->
+            <div class="space-y-2 pt-3 border-t border-slate-800">
+              <div class="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  @click="handleScrapeSingleSite(site)"
+                  :disabled="scrapingSiteKey === site.key"
+                  class="py-2 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/35 text-xs font-black transition cursor-pointer disabled:opacity-50"
+                  title="Scrapear y actualizar solo esta web ahora"
+                >
+                  <span :class="{'animate-spin inline-block': scrapingSiteKey === site.key}">🕷️</span>
+                  <span>{{ scrapingSiteKey === site.key ? ' Scrapeando...' : ' Scrapear Web' }}</span>
+                </button>
+                <button
+                  type="button"
+                  @click="openProviderTxtInBulkLoader(site)"
+                  class="py-2 px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-xs font-black transition cursor-pointer"
+                  title="Cargar o editar la lista .TXT de este proveedor"
+                >
+                  📋 Lista .TXT
+                </button>
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  @click="jumpToSiteInComparison(site.key)"
+                  class="flex-1 py-1.5 px-3 rounded-xl bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 text-[11px] font-bold transition cursor-pointer"
+                >
+                  🔍 Ver {{ site.count }} juegos
+                </button>
+                <a
+                  v-if="site.whatsapp"
+                  :href="`https://wa.me/${String(site.whatsapp).replace(/[^0-9]/g, '')}`"
+                  target="_blank"
+                  class="py-1.5 px-2.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-[11px] font-bold transition"
+                >
+                  💬
+                </a>
+                <a
+                  v-if="site.url"
+                  :href="site.url"
+                  target="_blank"
+                  class="py-1.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-bold transition"
+                >
+                  Web ↗
+                </a>
+              </div>
             </div>
           </div>
         </div>

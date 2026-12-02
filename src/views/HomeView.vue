@@ -65,13 +65,9 @@ const formatDevicesBadge = (pkg) => {
 }
 
 // Detección de sesión activa de Administrador para previsualización cuando la tienda está oculta
+const isAdminRemembered = ref(false)
 const isAdminUser = computed(() => {
-  try {
-    const saved = getRememberedSession('admin')
-    if (saved && (saved.username || saved.id === 'admin')) return true
-    if (route.query.preview === 'admin') return true
-  } catch (e) {}
-  return false
+  return Boolean(isAdminRemembered.value || route.query.preview === 'admin')
 })
 
 // (getInitialClientForm & clientForm moved to top)
@@ -863,12 +859,27 @@ const applyCartPromoCode = () => {
 const selectedGamingCat = ref('Todas')
 const selectedGamingSubcat = ref('Todas')
 const gamingSearch = ref('')
-const gamingPlatformFilter = ref('PS5_PS4') // 'PS5_PS4' | 'PS5' | 'PS4' | 'DUAL' | 'PS3' | 'ALL'
+const gamingPlatformFilter = ref('ALL') // 'ALL' | 'PS5_PS4' | 'PS5' | 'PS4' | 'DUAL' | 'PS3' | 'Xbox' | 'Nintendo Switch' | 'PC'
 const gamingSortBy = ref('default') // 'default' | 'black_friday' | 'price_asc' | 'price_desc' | 'title_asc'
 const gamingPriceCeiling = ref('ALL') // 'ALL' | '15000' | '25000' | '40000'
 const onlyGamingFavorites = ref(false)
 const gamingOnlyBlackFriday = ref(false)
 const showSearchSuggestions = ref(false)
+
+const gamingCardDeadlineLabel = computed(() => {
+  const custom = String(adminStore.marketingCampaign?.gamingBfCountdownText || '').trim()
+  if (custom) return custom.slice(0, 24)
+  const rawDate = String(adminStore.marketingCampaign?.gamingBfEndDate || '').trim()
+  if (rawDate) {
+    const parsed = new Date(rawDate)
+    if (!isNaN(parsed.getTime())) {
+      const dd = String(parsed.getDate()).padStart(2, '0')
+      const mm = String(parsed.getMonth() + 1).padStart(2, '0')
+      return `Oferta hasta ${dd}/${mm}`
+    }
+  }
+  return 'Precio Promocional'
+})
 
 // Cuenta regresiva BLACK FRIDAY editable desde Panel Admin
 const blackFridayCountdown = ref('¡Últimas horas hoy!')
@@ -1235,6 +1246,22 @@ const cleanGamingCategories = computed(() => {
 })
 
 // Subcategorías dinámicas dependientes de la Plataforma y Categoría activa
+const matchesGamingPlatform = (game, filterKey) => {
+  if (!game) return false
+  const plat = String(game.platform || '')
+  const low = plat.toLowerCase()
+  if (filterKey === 'ALL') return true
+  if (filterKey === 'PS5_PS4') return Boolean((plat.includes('PS5') || plat.includes('PS4')) && !plat.startsWith('PS3'))
+  if (filterKey === 'PS5') return plat.includes('PS5')
+  if (filterKey === 'PS4') return Boolean(plat.includes('PS4') && !plat.includes('PS5'))
+  if (filterKey === 'DUAL') return Boolean(plat.includes('PS4') && plat.includes('PS5'))
+  if (filterKey === 'PS3') return Boolean(plat.includes('PS3') && !plat.includes('PS4') && !plat.includes('PS5'))
+  if (filterKey === 'Xbox') return low.includes('xbox')
+  if (filterKey === 'Nintendo Switch') return low.includes('switch')
+  if (filterKey === 'PC') return /\b(pc|steam)\b/i.test(low)
+  return plat.includes(filterKey)
+}
+
 const availableGamingSubcategories = computed(() => {
   const currentCat = selectedGamingCat.value || 'Todas'
   const currentPlat = gamingPlatformFilter.value
@@ -1242,24 +1269,8 @@ const availableGamingSubcategories = computed(() => {
   const list = adminStore.processedGamingProducts || []
 
   list.forEach(game => {
-    // 1. Filtro por plataforma activa
-    let matchesPlatform = false
-    if (currentPlat === 'ALL') {
-      matchesPlatform = true
-    } else if (currentPlat === 'PS5_PS4') {
-      matchesPlatform = Boolean(game.platform && (game.platform.includes('PS5') || game.platform.includes('PS4')) && !game.platform.startsWith('PS3'))
-    } else if (currentPlat === 'PS5') {
-      matchesPlatform = Boolean(game.platform && game.platform.includes('PS5'))
-    } else if (currentPlat === 'PS4') {
-      matchesPlatform = Boolean(game.platform && game.platform.includes('PS4') && !game.platform.includes('PS5'))
-    } else if (currentPlat === 'DUAL') {
-      matchesPlatform = Boolean(game.platform && game.platform.includes('PS4') && game.platform.includes('PS5'))
-    } else if (currentPlat === 'PS3') {
-      matchesPlatform = Boolean(game.platform && game.platform.includes('PS3') && !game.platform.includes('PS4') && !game.platform.includes('PS5'))
-    } else {
-      matchesPlatform = Boolean(game.platform && game.platform.includes(currentPlat))
-    }
-    if (!matchesPlatform) return
+    if (!game || game.hidden === true) return
+    if (!matchesGamingPlatform(game, currentPlat)) return
 
     // 2. Filtro por género/categoría activa
     let matchesCat = false
@@ -1323,6 +1334,10 @@ const filteredGamingProducts = computed(() => {
   const q = gamingSearch.value.trim()
 
   const filtered = list.filter(game => {
+    if (!game || game.hidden === true) return false
+    const priPrice = Number(game.effectivePrimaryPrice || game.baseCostPrimary || 0)
+    const secPrice = Number(game.effectiveSecondaryPrice || game.baseCostSecondary || 0)
+    if (priPrice <= 0 && secPrice <= 0) return false
     if (allowedPlatforms.length > 0 && !allowedPlatforms.some(plat => game.platform && game.platform.includes(plat))) return false
     if (sharedSelectionGameIds.value.length > 0 && !sharedSelectionGameIds.value.includes(game.id)) return false
     if (favSet && !favSet.has(game.id)) return false
@@ -1333,24 +1348,7 @@ const filteredGamingProducts = computed(() => {
       if (!isBf) return false
     }
 
-    // Filtro de Consola / Plataforma
-    let matchesPlatform = false
-    if (gamingPlatformFilter.value === 'ALL') {
-      matchesPlatform = true
-    } else if (gamingPlatformFilter.value === 'PS5_PS4') {
-      matchesPlatform = Boolean(game.platform && (game.platform.includes('PS5') || game.platform.includes('PS4')) && !game.platform.startsWith('PS3'))
-    } else if (gamingPlatformFilter.value === 'PS5') {
-      matchesPlatform = Boolean(game.platform && game.platform.includes('PS5'))
-    } else if (gamingPlatformFilter.value === 'PS4') {
-      matchesPlatform = Boolean(game.platform && game.platform.includes('PS4') && !game.platform.includes('PS5'))
-    } else if (gamingPlatformFilter.value === 'DUAL') {
-      matchesPlatform = Boolean(game.platform && game.platform.includes('PS4') && game.platform.includes('PS5'))
-    } else if (gamingPlatformFilter.value === 'PS3') {
-      matchesPlatform = Boolean(game.platform && game.platform.includes('PS3') && !game.platform.includes('PS4') && !game.platform.includes('PS5'))
-    } else {
-      matchesPlatform = Boolean(game.platform && game.platform.includes(gamingPlatformFilter.value))
-    }
-    if (!matchesPlatform) return false
+    if (!matchesGamingPlatform(game, gamingPlatformFilter.value)) return false
 
     // Filtro de Género / Categoría Limpia
     let matchesCat = false
@@ -1508,7 +1506,11 @@ const copyGameTechnicalSheet = (game) => {
 }
 
 const addGameToCartFromCard = (game) => {
-  const licenseType = getGameSelectedLicense(game.id)
+  const hasSec = Number(game.effectiveSecondaryPrice || game.baseCostSecondary || 0) > 0
+  let licenseType = getGameSelectedLicense(game.id)
+  if (licenseType === 'secondary' && !hasSec) {
+    licenseType = 'primary'
+  }
   const chosenConsole = getGameSelectedConsole(game)
   cartStore.addGamingItem(game, licenseType, 1, chosenConsole)
   toast.add(`✓ "${game.title}" (${chosenConsole} · ${licenseType === 'primary' ? 'Primaria' : 'Secundaria'}) agregado al carrito`, 'success')
@@ -2389,8 +2391,13 @@ const applyRouteParams = () => {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   adminStore.ensurePhysicalProductsLoaded()
+  getRememberedSession('admin')
+    .then(saved => {
+      isAdminRemembered.value = Boolean(saved && (saved.username || saved.id === 'admin'))
+    })
+    .catch(() => {})
   const isDirectGamingRoute = route.path === '/juegos' || 
     route.path.startsWith('/juego') || 
     Boolean(route.query.game || route.query.g) || 
@@ -2420,6 +2427,9 @@ onMounted(() => {
 
 watch([() => route.path, () => route.query], () => {
   applyRouteParams()
+  if (storeSection.value === 'gaming' && !adminStore.isGamingCatalogLoaded) {
+    adminStore.ensureGamingProductsLoaded().catch(() => {})
+  }
 }, { deep: true })
 
 watch(() => adminStore.processedGamingProducts?.length, (len) => {
@@ -6505,7 +6515,16 @@ const submitOrder = async () => {
           </div>
         </div>
 
-        <div class="flex items-center gap-2 relative z-10 shrink-0">
+        <div class="flex flex-wrap items-center justify-center gap-2 relative z-10 shrink-0">
+          <button
+            type="button"
+            @click="openGamerToolsModal('calculator')"
+            class="px-3.5 py-2.5 rounded-xl text-xs font-black bg-indigo-950/90 hover:bg-indigo-900 text-indigo-200 border border-indigo-400/50 transition-all flex items-center gap-1.5 cursor-pointer shadow-lg active:scale-95 touch-manipulation"
+            title="Calculadora vs PlayStation Store, Guía de activación PS5/PS4 y Comparativa Primaria vs Secundaria"
+          >
+            <span>🎮</span>
+            <span>Herramientas Gamer</span>
+          </button>
           <button
             type="button"
             @click="gamingOnlyBlackFriday = !gamingOnlyBlackFriday"
@@ -6534,7 +6553,7 @@ const submitOrder = async () => {
           <div
             v-for="g in curatedBlackFridayGames"
             :key="'curated-bf-' + g.id"
-            @click="openGamingDetailModal(g)"
+            @click="openGamingDetail(g)"
             class="bg-slate-900/90 hover:bg-slate-800 border border-amber-500/25 hover:border-amber-400 rounded-xl p-2 flex items-center gap-2.5 cursor-pointer transition"
           >
             <img v-if="g.image" :src="g.image" :alt="g.title" class="w-10 h-12 object-cover rounded-lg shrink-0">
@@ -6549,13 +6568,13 @@ const submitOrder = async () => {
       <!-- BARRA DE DEPENDENCIAS RÁPIDAS (PIXELEROS STYLE) -->
       <div class="flex flex-wrap items-center justify-between gap-2 p-2 bg-[#0d0f15] rounded-2xl border border-zinc-800 shadow-lg">
         <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full sm:w-auto">
-          <!-- Todas -->
+          <!-- Todas (Incluye PS5, PS4, PS3, Xbox, Switch, PC) -->
           <button
             type="button"
-            @click="gamingPlatformFilter = 'PS5_PS4'; selectedGamingCat = 'Todas'; gamingOnlyBlackFriday = false; gamingPriceCeiling = 'ALL'"
+            @click="gamingPlatformFilter = 'ALL'; selectedGamingCat = 'Todas'; gamingOnlyBlackFriday = false; gamingPriceCeiling = 'ALL'"
             :class="[
               'px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
-              gamingPlatformFilter === 'PS5_PS4' && selectedGamingCat === 'Todas' && !gamingOnlyBlackFriday
+              gamingPlatformFilter === 'ALL' && selectedGamingCat === 'Todas' && !gamingOnlyBlackFriday
                 ? 'bg-amber-400 text-slate-950 font-black shadow-md'
                 : 'bg-zinc-900/90 text-zinc-300 hover:text-white hover:bg-zinc-800'
             ]"
@@ -6563,12 +6582,26 @@ const submitOrder = async () => {
             Todas
           </button>
 
+          <!-- PS5 / PS4 -->
+          <button
+            type="button"
+            @click="gamingPlatformFilter = 'PS5_PS4'; selectedGamingCat = 'Todas'"
+            :class="[
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
+              gamingPlatformFilter === 'PS5_PS4'
+                ? 'bg-amber-400 text-slate-950 font-black shadow-md'
+                : 'bg-zinc-900/90 text-zinc-300 hover:text-white hover:bg-zinc-800'
+            ]"
+          >
+            PS5 / PS4
+          </button>
+
           <!-- PS5 -->
           <button
             type="button"
             @click="gamingPlatformFilter = 'PS5'; selectedGamingCat = 'Todas'"
             :class="[
-              'px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
               gamingPlatformFilter === 'PS5'
                 ? 'bg-amber-400 text-slate-950 font-black shadow-md'
                 : 'bg-zinc-900/90 text-zinc-300 hover:text-white hover:bg-zinc-800'
@@ -6582,7 +6615,7 @@ const submitOrder = async () => {
             type="button"
             @click="gamingPlatformFilter = 'PS4'; selectedGamingCat = 'Todas'"
             :class="[
-              'px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
               gamingPlatformFilter === 'PS4'
                 ? 'bg-amber-400 text-slate-950 font-black shadow-md'
                 : 'bg-zinc-900/90 text-zinc-300 hover:text-white hover:bg-zinc-800'
@@ -6596,7 +6629,7 @@ const submitOrder = async () => {
             type="button"
             @click="gamingOnlyBlackFriday = !gamingOnlyBlackFriday"
             :class="[
-              'px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1 touch-manipulation',
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1 touch-manipulation',
               gamingOnlyBlackFriday
                 ? 'bg-amber-400 text-slate-950 font-black shadow-md'
                 : 'bg-zinc-900/90 text-amber-300 hover:text-white hover:bg-zinc-800'
@@ -6611,7 +6644,7 @@ const submitOrder = async () => {
             type="button"
             @click="gamingPlatformFilter = 'DUAL'"
             :class="[
-              'px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
               gamingPlatformFilter === 'DUAL'
                 ? 'bg-amber-400 text-slate-950 font-black shadow-md'
                 : 'bg-zinc-900/90 text-zinc-300 hover:text-white hover:bg-zinc-800'
@@ -6625,13 +6658,51 @@ const submitOrder = async () => {
             type="button"
             @click="gamingPlatformFilter = 'PS3'"
             :class="[
-              'px-3.5 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
               gamingPlatformFilter === 'PS3'
                 ? 'bg-amber-400 text-slate-950 font-black shadow-md'
                 : 'bg-zinc-900/90 text-amber-400 hover:text-white hover:bg-zinc-800'
             ]"
           >
             PS3 Retro
+          </button>
+
+          <!-- Xbox / Nintendo Switch / PC -->
+          <button
+            type="button"
+            @click="gamingPlatformFilter = 'Xbox'"
+            :class="[
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
+              gamingPlatformFilter === 'Xbox'
+                ? 'bg-emerald-400 text-slate-950 font-black shadow-md'
+                : 'bg-zinc-900/90 text-emerald-300 hover:text-white hover:bg-zinc-800'
+            ]"
+          >
+            Xbox
+          </button>
+          <button
+            type="button"
+            @click="gamingPlatformFilter = 'Nintendo Switch'"
+            :class="[
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
+              gamingPlatformFilter === 'Nintendo Switch'
+                ? 'bg-rose-400 text-slate-950 font-black shadow-md'
+                : 'bg-zinc-900/90 text-rose-300 hover:text-white hover:bg-zinc-800'
+            ]"
+          >
+            Switch
+          </button>
+          <button
+            type="button"
+            @click="gamingPlatformFilter = 'PC'"
+            :class="[
+              'px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer touch-manipulation',
+              gamingPlatformFilter === 'PC'
+                ? 'bg-sky-400 text-slate-950 font-black shadow-md'
+                : 'bg-zinc-900/90 text-sky-300 hover:text-white hover:bg-zinc-800'
+            ]"
+          >
+            PC
           </button>
         </div>
 
@@ -6916,18 +6987,19 @@ const submitOrder = async () => {
               <div class="space-y-1 pt-1" @click.stop>
                 <!-- Fila PRIMARIA -->
                 <div 
+                  v-if="Number(game.effectivePrimaryPrice || game.baseCostPrimary || 0) > 0"
                   @click="setGameLicense(game.id, 'primary')"
                   :class="[
                     'flex items-center justify-between p-1 sm:p-1.5 rounded-xl border transition-all cursor-pointer',
-                    getGameSelectedLicense(game.id) === 'primary' 
+                    getGameSelectedLicense(game.id) === 'primary' || Number(game.effectiveSecondaryPrice || game.baseCostSecondary || 0) <= 0
                       ? 'bg-amber-500/15 border-amber-400/60 shadow-md shadow-amber-950/30 ring-1 ring-amber-400/40' 
                       : 'bg-black/35 border-white/5 hover:border-white/15 hover:bg-white/[0.03]'
                   ]"
                   title="Elegir modalidad Cuenta Primaria"
                 >
                   <div class="flex items-center gap-1 min-w-0">
-                    <span class="w-1.5 h-1.5 rounded-full" :class="getGameSelectedLicense(game.id) === 'primary' ? 'bg-amber-400 animate-pulse' : 'bg-slate-600'"></span>
-                    <span :class="getGameSelectedLicense(game.id) === 'primary' ? 'text-amber-300 font-black' : 'text-slate-400 font-bold'" class="text-[8.5px] sm:text-[10.5px] font-mono tracking-tight truncate">PRIMARIA</span>
+                    <span class="w-1.5 h-1.5 rounded-full" :class="(getGameSelectedLicense(game.id) === 'primary' || Number(game.effectiveSecondaryPrice || game.baseCostSecondary || 0) <= 0) ? 'bg-amber-400 animate-pulse' : 'bg-slate-600'"></span>
+                    <span :class="(getGameSelectedLicense(game.id) === 'primary' || Number(game.effectiveSecondaryPrice || game.baseCostSecondary || 0) <= 0) ? 'text-amber-300 font-black' : 'text-slate-400 font-bold'" class="text-[8.5px] sm:text-[10.5px] font-mono tracking-tight truncate">PRIMARIA</span>
                   </div>
                   <div class="flex items-center gap-1 font-mono shrink-0">
                     <span class="text-[8.5px] sm:text-[10px] line-through text-slate-500">${{ getGameOriginalStrikethroughPrice(game, 'primary') }}</span>
@@ -6935,8 +7007,9 @@ const submitOrder = async () => {
                   </div>
                 </div>
 
-                <!-- Fila SECUNDARIA -->
+                <!-- Fila SECUNDARIA (solo si la plataforma / título tiene secundaria activa > $0) -->
                 <div 
+                  v-if="Number(game.effectiveSecondaryPrice || game.baseCostSecondary || 0) > 0"
                   @click="setGameLicense(game.id, 'secondary')"
                   :class="[
                     'flex items-center justify-between p-1 sm:p-1.5 rounded-xl border transition-all cursor-pointer',
@@ -6963,14 +7036,14 @@ const submitOrder = async () => {
                 <span class="block text-[9px] text-slate-400">Desde <strong class="text-sky-400 font-mono font-bold">${{ getGameMercadoPagoPrice(game) }}</strong> con Mercado Pago</span>
               </div>
 
-              <!-- Entrega al instante & Fecha Límite -->
+              <!-- Entrega al instante & Fecha Dinámica -->
               <div class="flex items-center justify-between pt-1.5 border-t border-white/5 text-[9.5px] sm:text-[10px]">
                 <div class="inline-flex items-center gap-1 bg-amber-500/15 text-amber-300 border border-amber-500/35 rounded-full px-2 py-0.5 text-[8.5px] sm:text-[9.5px] font-black shadow-sm whitespace-nowrap shrink-0">
                   <span>⚡</span>
                   <span>60-90 min</span>
                 </div>
-                <div class="text-zinc-400 text-[8.5px] sm:text-[9.5px] font-mono font-medium whitespace-nowrap">
-                  Termina el 01/12
+                <div class="text-zinc-400 text-[8.5px] sm:text-[9.5px] font-mono font-medium whitespace-nowrap truncate max-w-[110px]">
+                  {{ gamingCardDeadlineLabel }}
                 </div>
               </div>
             </div>
@@ -7092,7 +7165,7 @@ const submitOrder = async () => {
         <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
           <button 
             type="button" 
-            @click="selectedGamingCat = 'Todas'; selectedGamingSubcat = 'Todas'; gamingSearch = ''; gamingPlatformFilter = 'PS5_PS4'; gamingPriceCeiling = 'ALL'; onlyGamingFavorites = false; gamingSortBy = 'default'"
+            @click="selectedGamingCat = 'Todas'; selectedGamingSubcat = 'Todas'; gamingSearch = ''; gamingPlatformFilter = 'ALL'; gamingPriceCeiling = 'ALL'; onlyGamingFavorites = false; gamingOnlyBlackFriday = false; gamingSortBy = 'default'"
             class="px-4 py-2 bg-indigo-600 text-white font-bold rounded-xl text-xs cursor-pointer"
           >
             Restablecer Filtros

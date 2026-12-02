@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { useAdminStore, OFFICIAL_PROVIDER_WHATSAPP } from '../store/admin'
 import { useToastStore } from '../store/toast'
 import { useCartStore } from '../store/cart'
 
@@ -22,18 +23,31 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue', 'applyFilter'])
 
 const router = useRouter()
+const adminStore = useAdminStore()
 const toast = useToastStore()
 const cartStore = useCartStore()
 
 const activeTab = ref(props.initialTab || 'calculator')
+const gameSearchQuery = ref('')
+const selectedCatalogGame = ref(props.preselectedGame || null)
 
 watch(() => props.initialTab, (newTab) => {
   if (newTab) activeTab.value = newTab
 })
 
+watch(() => props.preselectedGame, (game) => {
+  if (game) {
+    selectedCatalogGame.value = game
+    selectedLicenseOption.value = 'primary'
+  }
+})
+
 watch(() => props.modelValue, (isOpen) => {
   if (typeof document !== 'undefined') {
     document.body.style.overflow = isOpen ? 'hidden' : ''
+  }
+  if (isOpen && typeof adminStore.ensureGamingProductsLoaded === 'function') {
+    adminStore.ensureGamingProductsLoaded().catch(() => {})
   }
 })
 
@@ -41,8 +55,17 @@ const closeModal = () => {
   emit('update:modelValue', false)
 }
 
+const supportWhatsappDigits = computed(() => {
+  const raw = adminStore.providerBankInfo?.whatsapp || adminStore.adminAuth?.whatsapp || OFFICIAL_PROVIDER_WHATSAPP
+  return String(raw).replace(/\D/g, '')
+})
+
+const gamerSupportWhatsappUrl = computed(() => {
+  return `https://wa.me/${supportWhatsappDigits.value}?text=${encodeURIComponent('Hola StreamePro, tengo dudas entre Primaria y Secundaria')}`
+})
+
 // ==========================================
-// 1. CALCULADORA DE AHORRO GAMER
+// 1. CALCULADORA DE AHORRO GAMER (CON BUSCADOR EN VIVO DEL CATÁLOGO)
 // ==========================================
 const gamePresets = [
   {
@@ -86,30 +109,106 @@ const gamePresets = [
 const selectedPreset = ref(gamePresets[0])
 const selectedLicenseOption = ref('primary') // 'primary' | 'secondary'
 
+const matchingCatalogGames = computed(() => {
+  const q = gameSearchQuery.value.trim().toLowerCase()
+  const catalog = Array.isArray(adminStore.processedGamingProducts) ? adminStore.processedGamingProducts : []
+  const visible = catalog.filter(g => !g.hidden && Number(g.effectivePrimaryPrice) > 0)
+  if (!q) {
+    return visible.filter(g => g.isFeatured || g.isTrending || g.isBlackFriday).slice(0, 6)
+  }
+  const tokens = q.split(/\s+/).filter(Boolean)
+  return visible
+    .filter(g => {
+      const hay = `${g.title || ''} ${g.platform || ''}`.toLowerCase()
+      return tokens.every(tok => hay.includes(tok))
+    })
+    .slice(0, 8)
+})
+
+const hasSecondaryOptionForSelection = computed(() => {
+  if (!selectedCatalogGame.value) return true
+  const plat = String(selectedCatalogGame.value.platform || '').toLowerCase()
+  if (plat.includes('pc') || plat.includes('steam') || plat.includes('ps3')) return false
+  return Number(selectedCatalogGame.value.effectiveSecondaryPrice || 0) > 0
+})
+
+const selectCatalogGameForCalc = (game) => {
+  selectedCatalogGame.value = game
+  if (selectedLicenseOption.value === 'secondary' && !(Number(game?.effectiveSecondaryPrice) > 0)) {
+    selectedLicenseOption.value = 'primary'
+  }
+}
+
+const activeCalculationTarget = computed(() => {
+  const g = selectedCatalogGame.value
+  if (g) {
+    const primary = Number(g.effectivePrimaryPrice || 0)
+    const secondary = Number(g.effectiveSecondaryPrice || 0)
+    const rawOriginal = Number(g.originalPrice || 0)
+    const officialArsWithTax = rawOriginal > primary
+      ? rawOriginal
+      : Math.max(primary + 10000, Math.round((primary * 1.95) / 1000) * 1000)
+    return {
+      isLiveGame: true,
+      title: `${g.title} (${g.platform || 'PS5'})`,
+      officialArsWithTax,
+      primaryPrice: primary,
+      secondaryPrice: secondary > 0 ? secondary : primary,
+      game: g
+    }
+  }
+  return {
+    isLiveGame: false,
+    title: selectedPreset.value.title,
+    officialArsWithTax: selectedPreset.value.officialArsWithTax,
+    primaryPrice: selectedPreset.value.primaryPrice,
+    secondaryPrice: selectedPreset.value.secondaryPrice,
+    game: null
+  }
+})
+
 const currentStorePrice = computed(() => {
-  return selectedLicenseOption.value === 'primary' 
-    ? selectedPreset.value.primaryPrice 
-    : selectedPreset.value.secondaryPrice
+  const target = activeCalculationTarget.value
+  if (selectedLicenseOption.value === 'secondary' && hasSecondaryOptionForSelection.value) {
+    return target.secondaryPrice
+  }
+  return target.primaryPrice
 })
 
 const currentSavings = computed(() => {
-  return Math.max(0, selectedPreset.value.officialArsWithTax - currentStorePrice.value)
+  return Math.max(0, activeCalculationTarget.value.officialArsWithTax - currentStorePrice.value)
 })
 
 const currentSavingsPercentage = computed(() => {
-  return Math.round((currentSavings.value / selectedPreset.value.officialArsWithTax) * 100)
+  const base = activeCalculationTarget.value.officialArsWithTax
+  if (!base) return 0
+  return Math.round((currentSavings.value / base) * 100)
 })
 
+const addSelectedCalcGameToCart = () => {
+  const g = selectedCatalogGame.value
+  if (!g) return
+  const license = hasSecondaryOptionForSelection.value ? selectedLicenseOption.value : 'primary'
+  cartStore.addGamingItem(g, license)
+  toast.add(`🎮 ${g.title} agregado al carrito (${license === 'primary' ? 'Primaria' : 'Secundaria'})`, 'success')
+  closeModal()
+  cartStore.openDrawer()
+}
+
 const shareGamerSavingWhatsApp = () => {
+  const target = activeCalculationTarget.value
+  const licLabel = hasSecondaryOptionForSelection.value && selectedLicenseOption.value === 'secondary'
+    ? 'Cuenta Secundaria'
+    : 'Cuenta Primaria'
   const text = `🎮 *CALCULADORA GAMER STREAMEPRO*\n` +
-    `🔥 *Juego:* ${selectedPreset.value.title}\n` +
-    `💳 *Precio Oficial PS Store (c/ 60% recargo bancario):* $${selectedPreset.value.officialArsWithTax.toLocaleString('es-AR')} ARS\n` +
-    `⚡ *Precio StreamePro (${selectedLicenseOption.value === 'primary' ? 'Cuenta Primaria' : 'Cuenta Secundaria'}):* $${currentStorePrice.value.toLocaleString('es-AR')} ARS\n` +
+    `🔥 *Juego:* ${target.title}\n` +
+    `💳 *Precio Oficial PS Store (c/ 60% recargo bancario):* $${target.officialArsWithTax.toLocaleString('es-AR')} ARS\n` +
+    `⚡ *Precio StreamePro (${licLabel}):* $${currentStorePrice.value.toLocaleString('es-AR')} ARS\n` +
     `🎉 *¡Ahorro Real:* $${currentSavings.value.toLocaleString('es-AR')} ARS (-${currentSavingsPercentage.value}% de ahorro directo)\n` +
-    `🛡️ 100% original, garantía de por vida anti-candado y entrega en 60-90 min.\n` +
+    `🛡️ 100% original, garantía permanente anti-candado y entrega rápida.\n` +
     `👉 Ver catálogo oficial: https://streamepro.me/juegos`
 
-  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank')
+  window.open(`https://wa.me/${supportWhatsappDigits.value}?text=${encodeURIComponent(text)}`, '_blank')
 }
 
 // ==========================================
@@ -317,18 +416,59 @@ const copyGuideWhatsApp = () => {
               </p>
             </div>
 
+            <!-- Buscador en Vivo de Título Real del Catálogo -->
+            <div class="p-3.5 rounded-2xl bg-slate-950/75 border border-indigo-500/30 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <label class="text-xs font-black text-indigo-300 flex items-center gap-1.5">
+                  <span>🔎</span>
+                  <span>Calcular ahorro de un juego exacto del catálogo:</span>
+                </label>
+                <button
+                  v-if="selectedCatalogGame"
+                  type="button"
+                  @click="selectedCatalogGame = null"
+                  class="text-[11px] font-bold text-slate-300 hover:text-white underline cursor-pointer"
+                >
+                  Volver a rangos de referencia
+                </button>
+              </div>
+              <input
+                v-model="gameSearchQuery"
+                type="text"
+                placeholder="Buscar título real (ej: Astro Bot, FC 25, Spider-Man, God of War...)"
+                class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white text-xs outline-none focus:border-indigo-400"
+              />
+              <div v-if="matchingCatalogGames.length > 0" class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="mg in matchingCatalogGames"
+                  :key="mg.id"
+                  type="button"
+                  @click="selectCatalogGameForCalc(mg)"
+                  :class="[
+                    'px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition cursor-pointer flex items-center gap-1.5',
+                    selectedCatalogGame?.id === mg.id
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-indigo-400'
+                  ]"
+                >
+                  <span class="truncate max-w-[180px]">{{ mg.title }}</span>
+                  <span class="text-[10px] font-mono text-indigo-300">${{ Number(mg.effectivePrimaryPrice || 0).toLocaleString('es-AR') }}</span>
+                </button>
+              </div>
+            </div>
+
             <!-- Selector de Tipo de Juego -->
             <div>
-              <label class="block text-xs font-bold text-slate-300 mb-2">Selecciona un tipo de juego de referencia:</label>
+              <label class="block text-xs font-bold text-slate-300 mb-2">O selecciona un rango de referencia:</label>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   v-for="p in gamePresets"
                   :key="p.id"
                   type="button"
-                  @click="selectedPreset = p"
+                  @click="selectedCatalogGame = null; selectedPreset = p"
                   :class="[
                     'p-3 rounded-2xl border text-left transition cursor-pointer flex flex-col justify-between',
-                    selectedPreset.id === p.id 
+                    !selectedCatalogGame && selectedPreset.id === p.id 
                       ? 'bg-indigo-500/20 border-indigo-400 text-white shadow-md' 
                       : 'bg-slate-950/60 border-white/[0.06] text-slate-400 hover:text-white'
                   ]"
@@ -345,17 +485,23 @@ const copyGuideWhatsApp = () => {
             </div>
 
             <!-- Selector de Modalidad (Primaria vs Secundaria) -->
-            <div class="p-3.5 rounded-2xl bg-slate-950/80 border border-white/[0.08] flex items-center justify-between gap-3">
-              <span class="text-xs font-bold text-slate-300">Modalidad de cuenta a comparar:</span>
+            <div class="p-3.5 rounded-2xl bg-slate-950/80 border border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <span class="text-xs font-bold text-slate-300 block">Modalidad de cuenta a comparar:</span>
+                <span v-if="selectedCatalogGame" class="text-[11px] text-emerald-300 font-bold">
+                  Comparando: {{ activeCalculationTarget.title }}
+                </span>
+              </div>
               <div class="flex items-center gap-1.5 p-1 bg-slate-900 rounded-xl border border-white/10">
                 <button 
                   type="button" 
                   @click="selectedLicenseOption = 'primary'"
-                  :class="['px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer', selectedLicenseOption === 'primary' ? 'bg-amber-400 text-slate-950 font-black' : 'text-slate-400 hover:text-white']"
+                  :class="['px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer', (selectedLicenseOption === 'primary' || !hasSecondaryOptionForSelection) ? 'bg-amber-400 text-slate-950 font-black' : 'text-slate-400 hover:text-white']"
                 >
                   👑 Primaria
                 </button>
                 <button 
+                  v-if="hasSecondaryOptionForSelection"
                   type="button" 
                   @click="selectedLicenseOption = 'secondary'"
                   :class="['px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer', selectedLicenseOption === 'secondary' ? 'bg-indigo-500 text-white font-black' : 'text-slate-400 hover:text-white']"
@@ -371,7 +517,7 @@ const copyGuideWhatsApp = () => {
                 <div class="p-3 rounded-2xl bg-slate-900/80 border border-white/[0.06]">
                   <span class="text-[10px] uppercase font-bold text-slate-400">PlayStation Store Oficial</span>
                   <div class="text-xl font-black text-red-400 font-mono mt-0.5">
-                    ${{ selectedPreset.officialArsWithTax.toLocaleString('es-AR') }}
+                    ${{ activeCalculationTarget.officialArsWithTax.toLocaleString('es-AR') }}
                   </div>
                   <span class="text-[10px] text-slate-500">c/ 60% recargo bancario</span>
                 </div>
@@ -403,14 +549,25 @@ const copyGuideWhatsApp = () => {
                   <span class="text-emerald-400">✓</span> Licencia 100% original permanente con garantía StreamePro
                 </span>
 
-                <button 
-                  type="button" 
-                  @click="shareGamerSavingWhatsApp"
-                  class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 shadow-md cursor-pointer"
-                >
-                  <span>💬</span>
-                  <span>Compartir Presupuesto por WhatsApp</span>
-                </button>
+                <div class="flex flex-wrap items-center gap-2">
+                  <button
+                    v-if="selectedCatalogGame"
+                    type="button"
+                    @click="addSelectedCalcGameToCart"
+                    class="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-blue-600 hover:from-indigo-400 hover:to-blue-500 text-white font-black text-xs transition flex items-center gap-1.5 shadow-md cursor-pointer"
+                  >
+                    <span>🛒</span>
+                    <span>Agregar Juego al Carrito</span>
+                  </button>
+                  <button 
+                    type="button" 
+                    @click="shareGamerSavingWhatsApp"
+                    class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 shadow-md cursor-pointer"
+                  >
+                    <span>💬</span>
+                    <span>Compartir Presupuesto por WhatsApp</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -511,7 +668,7 @@ const copyGuideWhatsApp = () => {
                 ¿Aún tienes dudas de cuál elegir para tu consola?
               </span>
               <a 
-                href="https://wa.me/5491136000000?text=Hola%20StreamePro,%20tengo%20dudas%20entre%20Primaria%20y%20Secundaria" 
+                :href="gamerSupportWhatsappUrl" 
                 target="_blank" 
                 class="px-4 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 font-bold text-xs border border-emerald-500/30 cursor-pointer"
               >

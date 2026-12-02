@@ -1,7 +1,7 @@
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { useAdminStore } from '../store/admin'
+import { useAdminStore, OFFICIAL_PROVIDER_WHATSAPP } from '../store/admin'
 import { useCartStore } from '../store/cart'
 import { useToastStore } from '../store/toast'
 
@@ -33,112 +33,170 @@ watch(() => props.modelValue, (isOpen) => {
   if (typeof document !== 'undefined') {
     document.body.style.overflow = isOpen ? 'hidden' : ''
   }
+  if (isOpen && typeof adminStore.ensureGamingProductsLoaded === 'function') {
+    adminStore.ensureGamingProductsLoaded().catch(() => {})
+  }
 })
 
 const closeModal = () => {
   emit('update:modelValue', false)
 }
 
+const supportWhatsappDigits = computed(() => {
+  const raw = adminStore.providerBankInfo?.whatsapp || adminStore.adminAuth?.whatsapp || OFFICIAL_PROVIDER_WHATSAPP
+  return String(raw).replace(/\D/g, '')
+})
+
+const supportWarrantyWhatsappUrl = computed(() => {
+  return `https://wa.me/${supportWhatsappDigits.value}?text=${encodeURIComponent('Hola StreamePro, tengo una consulta sobre mi garantía')}`
+})
+
 // ==========================================
-// 1. HERRAMIENTA: CALCULADORA DE AHORRO
+// 1. HERRAMIENTA: CALCULADORA DE AHORRO (PRECIOS EN VIVO DESDE CATÁLOGO)
 // ==========================================
-const availableServices = ref([
-  {
-    id: 'netflix',
-    name: 'Netflix 4K Ultra HD',
-    platform: 'Netflix',
-    category: 'streaming',
-    icon: '🎬',
-    officialPrice: 24800,
-    storePrice: 8400,
-    selected: true,
-    tag: '4 Pantallas UHD'
-  },
-  {
-    id: 'disney',
-    name: 'Disney+ Premium (con ESPN & Star)',
-    platform: 'Disney+',
-    category: 'streaming',
-    icon: '🍿',
-    officialPrice: 21500,
-    storePrice: 7200,
-    selected: true,
-    tag: 'Deportes en Vivo'
-  },
-  {
-    id: 'max',
-    name: 'Max Platino 4K (HBO Max)',
-    platform: 'Max',
-    category: 'streaming',
-    icon: '⚡',
-    officialPrice: 19200,
-    storePrice: 5900,
-    selected: true,
-    tag: 'Warner & HBO'
-  },
-  {
-    id: 'spotify',
-    name: 'Spotify Premium Individual',
-    platform: 'Spotify',
-    category: 'streaming',
-    icon: '🎵',
-    officialPrice: 11800,
-    storePrice: 4500,
-    selected: false,
-    tag: 'Sin Anuncios'
-  },
-  {
-    id: 'youtube',
-    name: 'YouTube Premium + Music',
-    platform: 'YouTube',
-    category: 'streaming',
-    icon: '▶️',
-    officialPrice: 13500,
-    storePrice: 5200,
-    selected: false,
-    tag: 'Fondo & Sin Ads'
-  },
-  {
-    id: 'prime',
-    name: 'Amazon Prime Video Oficial',
-    platform: 'Prime Video',
-    category: 'streaming',
-    icon: '📺',
-    officialPrice: 9900,
-    storePrice: 3900,
-    selected: false,
-    tag: 'Series Exclusivas'
-  },
-  {
-    id: 'gaming_ps5',
-    name: 'Juego PS5 Digital (Cuenta Primaria)',
-    platform: 'PlayStation',
-    category: 'gaming',
-    icon: '🎮',
-    officialPrice: 118000,
-    storePrice: 54000,
-    selected: false,
-    tag: 'PS Store Oficial c/ Impuestos'
-  },
-  {
-    id: 'gaming_ps4',
-    name: 'Juego PS4 Digital (Cuenta Primaria)',
-    platform: 'PlayStation',
-    category: 'gaming',
-    icon: '🕹️',
-    officialPrice: 82000,
-    storePrice: 38000,
-    selected: false,
-    tag: 'PS Store Oficial c/ Impuestos'
-  }
-])
+const selectedServiceMap = ref({
+  netflix: true,
+  disney: true,
+  max: true,
+  spotify: false,
+  youtube: false,
+  prime: false,
+  gaming_ps5: false,
+  gaming_ps4: false
+})
+
+const resolveStreamingLivePrice = (platformKey, fallbackPrice) => {
+  const entry = adminStore.pricingCatalog?.[platformKey]
+  const plans = entry?.plans || {}
+  const preferredPlanKey = plans['1_perfil']
+    ? '1_perfil'
+    : (Object.keys(plans).find(k => Number(plans[k]?.units) === 1) || Object.keys(plans)[0])
+  const planData = preferredPlanKey ? plans[preferredPlanKey] : null
+  const price = Number(planData?.clientPrice || 0)
+  return price > 0 ? price : fallbackPrice
+}
+
+const resolveAverageGamingPrice = (platformKeyword, fallbackPrice) => {
+  const list = Array.isArray(adminStore.processedGamingProducts) ? adminStore.processedGamingProducts : []
+  const matches = list
+    .filter(g => !g.hidden && Number(g.effectivePrimaryPrice) > 0 && String(g.platform || '').toUpperCase().includes(platformKeyword))
+    .slice(0, 80)
+  if (matches.length === 0) return fallbackPrice
+  const sum = matches.reduce((acc, g) => acc + Number(g.effectivePrimaryPrice || 0), 0)
+  return Math.round(sum / matches.length / 100) * 100
+}
+
+const availableServices = computed(() => {
+  const ps5Avg = resolveAverageGamingPrice('PS5', 54000)
+  const ps4Avg = resolveAverageGamingPrice('PS4', 38000)
+  const streamingDefs = [
+    {
+      id: 'netflix',
+      name: adminStore.pricingCatalog?.Netflix?.name || 'Netflix 4K Ultra HD',
+      platform: 'Netflix',
+      platformKey: 'Netflix',
+      category: 'streaming',
+      icon: '🎬',
+      officialPrice: 24800,
+      fallbackPrice: 8500,
+      tag: '1 Perfil UHD 4K'
+    },
+    {
+      id: 'disney',
+      name: adminStore.pricingCatalog?.['Disney+']?.name || 'Disney+ Premium (con ESPN & Star)',
+      platform: 'Disney+',
+      platformKey: 'Disney+',
+      category: 'streaming',
+      icon: '🍿',
+      officialPrice: 21500,
+      fallbackPrice: 7200,
+      tag: 'Deportes en Vivo'
+    },
+    {
+      id: 'max',
+      name: adminStore.pricingCatalog?.Max?.name || 'Max Platino 4K (HBO Max)',
+      platform: 'Max',
+      platformKey: 'Max',
+      category: 'streaming',
+      icon: '⚡',
+      officialPrice: 19200,
+      fallbackPrice: 6000,
+      tag: 'Warner & HBO'
+    },
+    {
+      id: 'spotify',
+      name: adminStore.pricingCatalog?.Spotify?.name || 'Spotify Premium Individual',
+      platform: 'Spotify',
+      platformKey: 'Spotify',
+      category: 'streaming',
+      icon: '🎵',
+      officialPrice: 11800,
+      fallbackPrice: 3800,
+      tag: 'Sin Anuncios'
+    },
+    {
+      id: 'youtube',
+      name: adminStore.pricingCatalog?.['YouTube Premium']?.name || 'YouTube Premium + Music',
+      platform: 'YouTube',
+      platformKey: 'YouTube Premium',
+      category: 'streaming',
+      icon: '▶️',
+      officialPrice: 13500,
+      fallbackPrice: 4400,
+      tag: 'Fondo & Sin Ads'
+    },
+    {
+      id: 'prime',
+      name: adminStore.pricingCatalog?.['Prime Video']?.name || 'Amazon Prime Video Oficial',
+      platform: 'Prime Video',
+      platformKey: 'Prime Video',
+      category: 'streaming',
+      icon: '📺',
+      officialPrice: 9900,
+      fallbackPrice: 4200,
+      tag: 'Series Exclusivas'
+    }
+  ].map(def => ({
+    ...def,
+    storePrice: resolveStreamingLivePrice(def.platformKey, def.fallbackPrice),
+    selected: Boolean(selectedServiceMap.value[def.id])
+  }))
+
+  return [
+    ...streamingDefs,
+    {
+      id: 'gaming_ps5',
+      name: 'Juego PS5 Digital (Promedio Primaria)',
+      platform: 'PlayStation',
+      category: 'gaming',
+      icon: '🎮',
+      officialPrice: Math.max(98000, Math.round((ps5Avg * 2.1) / 1000) * 1000),
+      storePrice: ps5Avg,
+      selected: Boolean(selectedServiceMap.value.gaming_ps5),
+      tag: 'PS Store Oficial c/ Impuestos'
+    },
+    {
+      id: 'gaming_ps4',
+      name: 'Juego PS4 Digital (Promedio Primaria)',
+      platform: 'PlayStation',
+      category: 'gaming',
+      icon: '🕹️',
+      officialPrice: Math.max(69000, Math.round((ps4Avg * 2.05) / 1000) * 1000),
+      storePrice: ps4Avg,
+      selected: Boolean(selectedServiceMap.value.gaming_ps4),
+      tag: 'PS Store Oficial c/ Impuestos'
+    }
+  ]
+})
 
 const toggleService = (srv) => {
-  srv.selected = !srv.selected
+  selectedServiceMap.value[srv.id] = !selectedServiceMap.value[srv.id]
 }
 
 const selectAllServices = (val) => {
-  availableServices.value.forEach(s => s.selected = val)
+  Object.keys(selectedServiceMap.value).forEach((k) => {
+    selectedServiceMap.value[k] = val
+  })
 }
 
 const totalOfficialMonthly = computed(() => {
@@ -175,25 +233,46 @@ const addCalculatedComboToCart = () => {
 
   let addedCount = 0
   selected.forEach(s => {
-    // Buscar si existe producto digital en adminStore
-    const prod = adminStore.products.find(p => 
-      p.platform.toLowerCase().includes(s.platform.toLowerCase()) || 
-      p.name.toLowerCase().includes(s.platform.toLowerCase())
-    )
-    if (prod) {
-      cartStore.addItem({
-        id: prod.id,
-        name: prod.name,
-        price: prod.clientPrice || s.storePrice,
-        type: 'digital',
-        platform: prod.platform,
-        profileCount: 1
-      })
-      addedCount++
+    if (s.category === 'streaming') {
+      const catEntry = adminStore.pricingCatalog?.[s.platformKey]
+      const plans = catEntry?.plans || {}
+      const planKey = plans['1_perfil']
+        ? '1_perfil'
+        : (Object.keys(plans).find(k => Number(plans[k]?.units) === 1) || Object.keys(plans)[0])
+      const planData = planKey ? plans[planKey] : null
+      if (catEntry && planKey && planData) {
+        cartStore.addItem(
+          {
+            id: s.platformKey,
+            name: catEntry.name || s.name,
+            platform: s.platformKey,
+            category: 'Streaming'
+          },
+          planKey,
+          planData
+        )
+        addedCount++
+      }
+    } else if (s.category === 'gaming') {
+      const targetConsole = s.id === 'gaming_ps5' ? 'PS5' : 'PS4'
+      const matchedGame = (adminStore.processedGamingProducts || []).find(g =>
+        !g.hidden &&
+        Number(g.effectivePrimaryPrice) > 0 &&
+        String(g.platform || '').toUpperCase().includes(targetConsole)
+      )
+      if (matchedGame) {
+        cartStore.addGamingItem(matchedGame, 'primary', 1, targetConsole)
+        addedCount++
+      }
     }
   })
 
-  toast.add(`🛒 Se agregaron ${addedCount || selected.length} servicios al carrito con descuento`, 'success')
+  if (addedCount === 0) {
+    toast.add('Cargando catálogo actualizado. Intenta nuevamente en un segundo.', 'warning')
+    return
+  }
+
+  toast.add(`🛒 Se agregaron ${addedCount} ${addedCount === 1 ? 'producto' : 'productos'} al carrito`, 'success')
   closeModal()
   cartStore.openDrawer()
 }
@@ -216,7 +295,7 @@ const shareCalculatedBudgetWhatsApp = () => {
     `🛡️ Cuentas oficiales, PIN privado y garantía 100% permanente.\n` +
     `👉 *Ver y activar aquí:* https://streamepro.me/`
 
-  const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`
+  const waUrl = `https://wa.me/${supportWhatsappDigits.value}?text=${encodeURIComponent(text)}`
   window.open(waUrl, '_blank')
 }
 
@@ -227,8 +306,10 @@ const searchOrderQuery = ref('')
 const orderSearchResult = ref(null)
 const searchPerformed = ref(false)
 const showPinCode = ref(false)
+const isSearchingOrder = ref(false)
+const orderLookupError = ref('')
 
-const trackOrder = () => {
+const trackOrder = async () => {
   const q = searchOrderQuery.value.trim().toLowerCase()
   if (!q) {
     toast.add('Ingresa tu número de pedido (ej: SP-1024) o tu teléfono de WhatsApp', 'warning')
@@ -237,52 +318,99 @@ const trackOrder = () => {
 
   searchPerformed.value = true
   showPinCode.value = false
+  orderLookupError.value = ''
 
-  // Buscar en store de pedidos digitales
   const cleanQ = q.replace('#', '').replace(/\s+/g, '')
-  const foundDigital = (adminStore.orders || []).find(o => {
-    const idMatch = String(o.id || '').toLowerCase().includes(cleanQ)
-    const phoneMatch = String(o.clientPhone || '').replace(/\D/g, '').includes(cleanQ)
-    return idMatch || phoneMatch
-  })
+  const cleanDigits = cleanQ.replace(/\D/g, '')
 
-  // Buscar en store de pedidos físicos
-  const foundPhysical = !foundDigital ? (adminStore.physicalOrders || []).find(o => {
+  const matchesOrder = (o) => {
+    if (!o) return false
     const idMatch = String(o.id || '').toLowerCase().includes(cleanQ)
-    const phoneMatch = String(o.clientPhone || '').replace(/\D/g, '').includes(cleanQ)
-    return idMatch || phoneMatch
-  }) : null
+    const phoneRaw = o.customerNumber || o.clientNumber || o.customerPhone || o.clientPhone || ''
+    const phoneDigits = String(phoneRaw).replace(/\D/g, '')
+    const phoneMatch = cleanDigits.length >= 4 && phoneDigits.includes(cleanDigits)
+    const emailMatch = q.includes('@') && String(o.customerEmail || o.email || '').toLowerCase() === q
+    return idMatch || phoneMatch || emailMatch
+  }
+
+  // Buscar primero en los stores locales de pedidos digitales, gaming y físicos
+  const allDigitalOrders = [
+    ...(adminStore.orders || []),
+    ...(adminStore.gamingOrders || [])
+  ]
+  const foundDigital = allDigitalOrders.find(matchesOrder)
+  const foundPhysical = !foundDigital ? (adminStore.physicalOrders || []).find(matchesOrder) : null
 
   if (foundDigital) {
     orderSearchResult.value = {
       type: 'digital',
       id: foundDigital.id,
-      title: `${foundDigital.platform || 'Suscripción Digital'} - Perfil Oficial`,
-      status: foundDigital.status || 'En Proceso',
+      title: `${foundDigital.platform || foundDigital.gameTitle || foundDigital.serviceName || 'Suscripción Digital'} - ${foundDigital.planLabel || 'Oficial'}`,
+      status: foundDigital.status || 'pending',
       date: foundDigital.createdAt ? new Date(foundDigital.createdAt).toLocaleDateString('es-AR') : 'Hoy',
-      pin: foundDigital.pin || 'Generado en Entrega',
-      email: foundDigital.email || 'Entregado por WhatsApp',
-      profileName: foundDigital.profileName || 'Perfil Personal Asignado',
-      clientPhone: foundDigital.clientPhone,
-      amount: foundDigital.clientPrice || 0
+      pin: foundDigital.pin || foundDigital.accountDetails?.pin || 'Asignado en WhatsApp',
+      email: foundDigital.email || foundDigital.accountDetails?.email || 'Entregado por WhatsApp',
+      profileName: foundDigital.profileName || foundDigital.accountDetails?.profile || foundDigital.planLabel || 'Perfil Personal Asignado',
+      clientPhone: foundDigital.customerNumber || foundDigital.clientNumber || foundDigital.clientPhone || '',
+      amount: Number(foundDigital.clientPrice || foundDigital.total || 0)
     }
-  } else if (foundPhysical) {
+    return
+  }
+
+  if (foundPhysical) {
     orderSearchResult.value = {
       type: 'physical',
       id: foundPhysical.id,
-      title: foundPhysical.productName || 'Producto Físico StreamePro',
+      title: foundPhysical.productName || foundPhysical.itemsSummary || 'Producto Físico StreamePro',
       status: foundPhysical.status || 'En Preparación',
       date: foundPhysical.createdAt ? new Date(foundPhysical.createdAt).toLocaleDateString('es-AR') : 'Hoy',
-      shippingAddress: foundPhysical.shippingAddress || 'Dirección registrada',
-      clientPhone: foundPhysical.clientPhone,
-      amount: foundPhysical.total || foundPhysical.clientPrice || 0
+      pin: 'Envío / Retiro',
+      profileName: foundPhysical.shippingAddress || 'Retiro / Envío coordinado',
+      clientPhone: foundPhysical.customerNumber || foundPhysical.clientNumber || foundPhysical.clientPhone || '',
+      amount: Number(foundPhysical.total || foundPhysical.clientPrice || 0)
     }
-  } else {
-    // Si no está en memoria local inmediata, ofrecer consulta en vivo vía WhatsApp con operadores
-    orderSearchResult.value = {
-      notFound: true,
-      query: searchOrderQuery.value.trim()
+    return
+  }
+
+  // Consultar al endpoint seguro /api/order-lookup cuando el cliente consulta desde otro dispositivo
+  const rawExact = searchOrderQuery.value.trim().replace(/^#/, '')
+  if (rawExact.length >= 4) {
+    isSearchingOrder.value = true
+    try {
+      const resp = await fetch('/api/order-lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: rawExact })
+      })
+      const data = await resp.json().catch(() => null)
+      if (resp.ok && data?.success && Array.isArray(data.orders) && data.orders.length > 0) {
+        const remote = data.orders[0]
+        orderSearchResult.value = {
+          type: 'digital',
+          id: remote.id,
+          title: `${remote.platform || 'Pedido StreamePro'}${remote.planLabel ? ' · ' + remote.planLabel : ''}`,
+          status: remote.status || 'pending',
+          date: remote.createdAt ? new Date(remote.createdAt).toLocaleDateString('es-AR') : 'Reciente',
+          pin: remote.hasReceipt ? 'Comprobante recibido' : 'Confirmado al activar',
+          email: 'Entregado por WhatsApp oficial',
+          profileName: remote.customerName ? `Titular: ${remote.customerName}` : (remote.planLabel || 'Entrega Digital'),
+          clientPhone: remote.clientNumber || '',
+          amount: Number(remote.total || 0)
+        }
+        return
+      } else if (!resp.ok && data?.error) {
+        orderLookupError.value = data.error
+      }
+    } catch {
+      // Sin conexión al backend en vista local, cae suavemente a consulta WhatsApp
+    } finally {
+      isSearchingOrder.value = false
     }
+  }
+
+  orderSearchResult.value = {
+    notFound: true,
+    query: searchOrderQuery.value.trim()
   }
 }
 
@@ -299,7 +427,7 @@ const getStatusBadge = (status) => {
 
 const consultWhatsAppOrder = (orderId) => {
   const text = `Hola StreamePro, quiero consultar el estado de activación de mi pedido *#${orderId || searchOrderQuery.value}*. ¿Me podrían confirmar por favor?`
-  window.open(`https://wa.me/5491136000000?text=${encodeURIComponent(text)}`, '_blank')
+  window.open(`https://wa.me/${supportWhatsappDigits.value}?text=${encodeURIComponent(text)}`, '_blank')
 }
 
 // ==========================================
@@ -669,12 +797,16 @@ const copyText = (txt, msg) => {
                 <button 
                   type="button"
                   @click="trackOrder"
-                  class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer active:scale-95 shrink-0 touch-manipulation"
+                  :disabled="isSearchingOrder"
+                  class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 disabled:opacity-60 text-slate-950 font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer active:scale-95 shrink-0 touch-manipulation"
                 >
-                  <span>🔍</span>
-                  <span>Rastrear Pedido</span>
+                  <span :class="{ 'animate-spin inline-block': isSearchingOrder }">{{ isSearchingOrder ? '⏳' : '🔍' }}</span>
+                  <span>{{ isSearchingOrder ? 'Buscando...' : 'Rastrear Pedido' }}</span>
                 </button>
               </div>
+              <p v-if="orderLookupError" class="mt-2 text-[11px] text-amber-300 font-bold">
+                ⚠️ {{ orderLookupError }}
+              </p>
             </div>
 
             <!-- RESULTADO DE LA BÚSQUEDA -->
@@ -987,7 +1119,7 @@ const copyText = (txt, msg) => {
               </div>
 
               <a 
-                href="https://wa.me/5491136000000?text=Hola%20StreamePro,%20tengo%20una%20consulta%20sobre%20mi%20garant%C3%ADa"
+                :href="supportWarrantyWhatsappUrl"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-black text-xs flex items-center justify-center gap-2 transition cursor-pointer shrink-0 touch-manipulation"

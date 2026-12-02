@@ -922,7 +922,7 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
   const results = []
   const seen = new Set()
 
-  const addItem = (rawTitle, price, img = '', prodUrl = customUrl, isSec = false) => {
+  const addItem = (rawTitle, price, img = '', prodUrl = customUrl, isSec = false, secondaryOverride = 0) => {
     const cleanTitle = stripTitleNoiseForMatch(rawTitle) || sanitizeBrokenEncodingTitle(rawTitle)
     if (!cleanTitle || price <= 100 || isPhysicalHardwareOrAccessory(cleanTitle, prodUrl)) return
     const norm = cleanTitleNormalization(cleanTitle)
@@ -940,6 +940,10 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
     if (seen.has(mapKey)) return
     seen.add(mapKey)
 
+    const resolvedSec = Number(secondaryOverride) > 0
+      ? Number(secondaryOverride)
+      : (supportsSecondary(platform) ? Math.round(price * 0.55) : 0)
+
     results.push({
       source: sourceKey,
       providerName: sourceLabel,
@@ -948,72 +952,200 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
       bucket,
       platform,
       costPrimary: isSec ? 0 : price,
-      costSecondary: isSec ? price : (supportsSecondary(platform) ? Math.round(price * 0.55) : 0),
+      costSecondary: isSec ? price : resolvedSec,
       url: prodUrl,
       image: img
     })
   }
 
-  // Intentar WooCommerce Store API primero
+  // 1. WooCommerce Store API v1 (origen y categoría si la URL contiene ruta)
   try {
-    const wcRes = await fetch(`${origin}/wp-json/wc/store/v1/products?per_page=100&page=1`, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(8000)
-    })
-    if (wcRes.ok) {
-      const totalPages = Math.min(8, Math.max(1, Number(wcRes.headers.get('x-wp-totalpages')) || 1))
-      const processWc = (arr) => {
-        if (!Array.isArray(arr)) return
-        arr.forEach(item => {
-          const minor = Number(item.prices?.currency_minor_unit ?? 2)
-          const price = Math.round((Number(item.prices?.price || 0)) / (10 ** minor))
-          addItem(item.name || '', price, item.images?.[0]?.src || '', item.permalink || customUrl)
-        })
+    const parsedUrl = new URL(customUrl)
+    const slugParts = parsedUrl.pathname.split('/').filter(Boolean)
+    const lastSlug = slugParts[slugParts.length - 1] || ''
+    const wcEndpoints = [`${origin}/wp-json/wc/store/v1/products?per_page=100&page=1`]
+    if (lastSlug && !lastSlug.includes('.')) {
+      wcEndpoints.unshift(`${origin}/wp-json/wc/store/v1/products?category=${encodeURIComponent(lastSlug)}&per_page=100&page=1`)
+    }
+    for (const ep of wcEndpoints) {
+      const wcRes = await fetch(ep, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(8000)
+      }).catch(() => null)
+      if (wcRes?.ok) {
+        const arr = await wcRes.json().catch(() => null)
+        if (Array.isArray(arr) && arr.length > 0) {
+          const totalPages = Math.min(6, Math.max(1, Number(wcRes.headers.get('x-wp-totalpages')) || 1))
+          const processWc = (items) => {
+            if (!Array.isArray(items)) return
+            items.forEach(item => {
+              const minor = Number(item.prices?.currency_minor_unit ?? 2)
+              const rawP = Number(item.prices?.price || 0)
+              let primaryPrice = rawP > 0 ? Math.round(rawP / (10 ** minor)) : 0
+              let secondaryOverride = 0
+              if (Array.isArray(item.variations) && item.variations.length > 0) {
+                for (const v of item.variations) {
+                  const vMinor = Number(v.prices?.currency_minor_unit ?? minor)
+                  const vPrice = Math.round(Number(v.prices?.price || 0) / (10 ** vMinor))
+                  const attrText = (v.attributes || []).map(a => `${a.name || ''} ${a.value || ''}`).join(' ').toLowerCase()
+                  if (vPrice > 0 && attrText.includes('secund')) secondaryOverride = vPrice
+                  else if (vPrice > 0 && attrText.includes('prim')) primaryPrice = vPrice
+                }
+              }
+              addItem(item.name || '', primaryPrice, item.images?.[0]?.src || '', item.permalink || customUrl, false, secondaryOverride)
+            })
+          }
+          processWc(arr)
+          const pageBase = ep.replace(/&page=1$/, '')
+          for (let p = 2; p <= totalPages; p++) {
+            const r = await fetch(`${pageBase}&page=${p}`, { signal: AbortSignal.timeout(7000) }).catch(() => null)
+            if (r?.ok) processWc(await r.json().catch(() => null))
+          }
+          if (results.length > 0) return results
+        }
       }
-      processWc(await wcRes.json())
-      for (let p = 2; p <= totalPages; p++) {
-        const r = await fetch(`${origin}/wp-json/wc/store/v1/products?per_page=100&page=${p}`, { signal: AbortSignal.timeout(7000) }).catch(() => null)
-        if (r?.ok) processWc(await r.json())
-      }
-      if (results.length > 0) return results
     }
   } catch {}
 
-  // Intentar Shopify products.json
+  // 2. Shopify JSON (/products.json o /collections/<slug>/products.json)
   try {
-    const shRes = await fetch(`${origin}/products.json?limit=250`, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(7000)
-    })
-    if (shRes.ok) {
-      const shData = await shRes.json().catch(() => null)
-      const prods = shData?.products || []
-      if (Array.isArray(prods) && prods.length > 0) {
-        prods.forEach(p => {
-          const price = Math.round(Number(p.variants?.[0]?.price || 0))
-          addItem(p.title || '', price, p.images?.[0]?.src || '', `${origin}/products/${p.handle || ''}`)
-        })
+    const parsedUrl = new URL(customUrl)
+    const pathClean = parsedUrl.pathname.replace(/\/+$/, '')
+    const shopifyUrls = pathClean.includes('/collections/')
+      ? [`${origin}${pathClean}/products.json?limit=250`, `${origin}/products.json?limit=250`]
+      : [`${origin}/products.json?limit=250`]
+    for (const shUrl of shopifyUrls) {
+      const shRes = await fetch(shUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(7000)
+      }).catch(() => null)
+      if (shRes?.ok) {
+        const shData = await shRes.json().catch(() => null)
+        const prods = shData?.products || []
+        if (Array.isArray(prods) && prods.length > 0) {
+          prods.forEach(p => {
+            const variants = Array.isArray(p.variants) ? p.variants : []
+            let primaryPrice = Math.round(Number(variants[0]?.price || 0))
+            let secondaryOverride = 0
+            variants.forEach(v => {
+              const t = String(v.title || '').toLowerCase()
+              const vp = Math.round(Number(v.price || 0))
+              if (vp > 0 && t.includes('secund')) secondaryOverride = vp
+              else if (vp > 0 && t.includes('prim')) primaryPrice = vp
+            })
+            addItem(p.title || '', primaryPrice, p.images?.[0]?.src || '', `${origin}/products/${p.handle || ''}`, false, secondaryOverride)
+          })
+          if (results.length > 0) return results
+        }
+      }
+    }
+  } catch {}
+
+  // 3. Empretienda (/v4/product/category) si la página tiene var ids + csrf
+  try {
+    const res1 = await fetch(customUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(9000)
+    }).catch(() => null)
+    if (res1?.ok) {
+      const html = await res1.text()
+      const idsMatch = html.match(/var\s+ids\s*=\s*(\[[^\]]+\])/i)?.[1]
+      if (idsMatch) {
+        const setCookies = typeof res1.headers.getSetCookie === 'function' ? res1.headers.getSetCookie() : []
+        const cookieHeader = setCookies.map(c => c.split(';')[0]).join('; ')
+        const csrf = html.match(/name="csrf-token"\s+content="([^"]+)"/i)?.[1] || ''
+        const idsArr = JSON.parse(idsMatch)
+        const qs = idsArr.map(id => `filter_categories[]=${id}`).join('&')
+        for (let page = 0; page < 8; page++) {
+          const apiRes = await fetch(`${origin}/v4/product/category?filter_page=${page}&filter_order=4&${qs}`, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0',
+              'X-Requested-With': 'XMLHttpRequest',
+              'X-CSRF-TOKEN': csrf,
+              'Cookie': cookieHeader,
+              'Referer': customUrl
+            },
+            signal: AbortSignal.timeout(8000)
+          }).catch(() => null)
+          if (!apiRes?.ok) break
+          const payload = await apiRes.json().catch(() => null)
+          const items = Array.isArray(payload?.data) ? payload.data : []
+          if (items.length === 0) break
+          items.forEach(item => {
+            if (item.p_desactivado) return
+            const pPrice = (item.p_oferta === 1 && Number(item.p_precio_oferta) > 0)
+              ? Number(item.p_precio_oferta)
+              : Number(item.p_precio || 0)
+            const pImg = item.imagenes?.[0]?.i_ruta ? `${origin}/archivos/img_productos/${item.imagenes[0].i_ruta}` : ''
+            addItem(item.p_nombre || '', pPrice, pImg, item.p_link ? `${origin}/${item.p_link}` : customUrl)
+          })
+        }
         if (results.length > 0) return results
       }
-    }
-  } catch {}
 
-  // Intentar TiendaNube / HTML genérico
-  try {
-    const basePageUrl = customUrl.includes('?') ? `${customUrl}&results_only=true&limit=48` : `${customUrl.replace(/\/$/, '')}/?results_only=true&limit=48`
-    const tnRes = await fetch(basePageUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(8000) })
-    if (tnRes.ok) {
-      const html = await tnRes.text()
-      const blocks = html.split(/js-item-product|js-product-container/i)
+      // 4. JSON-LD embebido (Product / ItemList)
+      const ldMatches = html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)
+      for (const m of ldMatches) {
+        try {
+          const parsed = JSON.parse(m[1])
+          const nodes = Array.isArray(parsed) ? parsed : (parsed['@graph'] || [parsed])
+          nodes.forEach(node => {
+            const listItems = node?.itemListElement || (node?.['@type'] === 'Product' ? [node] : [])
+            listItems.forEach(entry => {
+              const prod = entry?.item || entry
+              const price = parseArsPrice(prod?.offers?.price || prod?.offers?.[0]?.price || prod?.offers?.lowPrice || 0)
+              if (prod?.name && price > 0) {
+                addItem(prod.name, price, Array.isArray(prod.image) ? prod.image[0] : (prod.image || ''), prod.url || customUrl)
+              }
+            })
+          })
+        } catch {}
+      }
+      // 5. TiendaNube & HTML genérico (WooCommerce HTML / <article> / .product)
+      const blocks = html.split(/js-item-product|js-product-container|<li[^>]+class="[^"]*\bproduct\b|<article[^>]+class="[^"]*\bproduct|<div[^>]+class="[^"]*product-card/i)
       for (let i = 1; i < blocks.length; i++) {
-        const b = blocks[i]
-        const href = b.match(/href="(https?:\/\/[^"]+)"/i)?.[1]?.split('?')[0] || customUrl
-        const title = b.match(/js-item-name[^>]*>([\s\S]*?)<\/div>/i)?.[1]?.replace(/<[^>]+>/g, '') || b.match(/title="([^"]+)"/i)?.[1] || ''
-        const priceStr = b.match(/js-price-display[^>]*>([\s\S]*?)<\/span>/i)?.[1] || b.match(/\$[\d.]+(?:,\d{2})?/)?.[0] || ''
-        addItem(title, parseArsPrice(priceStr), b.match(/src="(https?:\/\/[^"]+)"/i)?.[1] || '', href)
+        const b = blocks[i].slice(0, 4500)
+        const relHref = b.match(/href="([^"]+)"/i)?.[1]?.split('?')[0] || ''
+        const href = relHref.startsWith('http') ? relHref : (relHref.startsWith('/') ? `${origin}${relHref}` : customUrl)
+        const title =
+          b.match(/js-item-name[^>]*>([\s\S]*?)<\/(?:div|span|a|h[234])>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
+          b.match(/woocommerce-loop-product__title[^>]*>([\s\S]*?)<\/h[234]>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
+          b.match(/<h[234][^>]*>([\s\S]*?)<\/h[234]>/i)?.[1]?.replace(/<[^>]+>/g, '') ||
+          b.match(/title="([^"]{4,})"/i)?.[1] ||
+          ''
+        const priceStr =
+          b.match(/js-price-display[^>]*>([\s\S]*?)<\/(?:span|div|p|strong|b)>/i)?.[1] ||
+          b.match(/woocommerce-Price-amount[^>]*>([\s\S]*?)<\/(?:span|div|bdi|strong)>/i)?.[1] ||
+          b.match(/\$\s*[\d]{1,3}(?:\.[\d]{3})+(?:,\d{1,2})?/)?.[0] ||
+          ''
+        const rawImg = b.match(/(?:data-src|src)="([^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i)?.[1] || ''
+        const img = rawImg.startsWith('//') ? `https:${rawImg}` : (rawImg.startsWith('/') ? `${origin}${rawImg}` : rawImg)
+        addItem(title, parseArsPrice(priceStr), img, href)
       }
     }
   } catch {}
+
+  // 6. Fallback TiendaNube ?results_only=true en varias páginas
+  if (results.length === 0) {
+    try {
+      for (let page = 1; page <= 3; page++) {
+        const sep = customUrl.includes('?') ? '&' : '?'
+        const tnUrl = `${customUrl.replace(/\/$/, '')}${sep}results_only=true&limit=48&page=${page}`
+        const tnRes = await fetch(tnUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(8000) }).catch(() => null)
+        if (!tnRes?.ok) break
+        const html = await tnRes.text()
+        const blocks = html.split(/js-item-product|js-product-container/i)
+        if (blocks.length <= 1) break
+        for (let i = 1; i < blocks.length; i++) {
+          const b = blocks[i]
+          const href = b.match(/href="(https?:\/\/[^"]+)"/i)?.[1]?.split('?')[0] || customUrl
+          const title = b.match(/js-item-name[^>]*>([\s\S]*?)<\/div>/i)?.[1]?.replace(/<[^>]+>/g, '') || b.match(/title="([^"]+)"/i)?.[1] || ''
+          const priceStr = b.match(/js-price-display[^>]*>([\s\S]*?)<\/span>/i)?.[1] || b.match(/\$[\d.]+(?:,\d{2})?/)?.[0] || ''
+          addItem(title, parseArsPrice(priceStr), b.match(/src="(https?:\/\/[^"]+)"/i)?.[1] || '', href)
+        }
+      }
+    } catch {}
+  }
 
   return results
 }

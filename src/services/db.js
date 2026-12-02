@@ -42,6 +42,7 @@ export const DB_KEYS = {
   GAMING_SUBCATEGORIES: 'gaming_subcategories',
   GAMING_ORDERS: 'gaming_orders',
   GAMING_PROVIDER_SITES: 'gaming_provider_sites',
+  GAMING_PROVIDER_TXT_LISTS: 'gaming_provider_txt_lists',
   GAMING_LAST_SCRAPE: 'gaming_last_scrape',
   PROMO_CODES: 'promo_codes',
   SUPPORT_TICKETS: 'support_tickets',

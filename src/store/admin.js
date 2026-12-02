@@ -13,7 +13,8 @@ import {
   generateSecurePassword,
   recordSecurityAuditEvent,
   getVaultSecurityStatus,
-  purgeLegacyPlaintextKeys
+  purgeLegacyPlaintextKeys,
+  flushVaultWrites
 } from '../services/db'
 import {
   hashPasswordPbkdf2,
@@ -38,6 +39,7 @@ import {
 import { GAMING_PROVIDERS, DEFAULT_GAMING_PROVIDER_SITES, INITIAL_GAMING_PRODUCTS, processGamingProduct, deduplicateGamingProducts } from '../services/gamingProductsData'
 import {
   fetchLiveGamingScrapes,
+  fetchSingleSiteScrape,
   mergeLiveScrapedBatchesIntoCatalog,
   saveLiveGamingCatalogToIdb,
   loadLiveGamingCatalogFromIdb,
@@ -363,6 +365,7 @@ function buildGamingDiffs(currentList = [], baseList = []) {
     }
     if (item.title && item.title !== base.title) diff.title = item.title
     if (item.platform && item.platform !== base.platform) diff.platform = item.platform
+    if (Boolean(item.hidden) !== Boolean(base.hidden)) diff.hidden = Boolean(item.hidden)
 
     const currProvs = item.providers || {}
     const baseProvs = base.providers || {}
@@ -415,7 +418,7 @@ function capOverridesForCloud(overrides, maxBytes = 620000) {
   }
   return {
     patches: cappedPatches,
-    customGames: (overrides.customGames || []).slice(0, 120),
+    customGames: (overrides.customGames || []).slice(0, 450),
     deletedIds: overrides.deletedIds || []
   }
 }
@@ -1760,6 +1763,10 @@ export const useAdminStore = defineStore('admin', {
       saveDb(DB_KEYS.GAMING_PROVIDER_SITES, defaults)
       return defaults
     })(),
+    gamingProviderTxtLists: (() => {
+      const stored = loadDb(DB_KEYS.GAMING_PROVIDER_TXT_LISTS, [])
+      return Array.isArray(stored) ? stored : []
+    })(),
     lastGamingScrapeTime: loadDb(DB_KEYS.GAMING_LAST_SCRAPE, null),
     promoCodes: (() => {
       const stored = loadDb(DB_KEYS.PROMO_CODES, null)
@@ -2292,6 +2299,10 @@ export const useAdminStore = defineStore('admin', {
         this.persistStoreSettings()
       } else if (key === DB_KEYS.GAMING_PRODUCTS) {
         persistGamingCatalogDeltas(this.gamingProducts, _loadedBaseGamingData || INITIAL_GAMING_PRODUCTS)
+        if (this.isGamingCatalogLoaded && Array.isArray(this.gamingProducts) && this.gamingProducts.length > 0) {
+          const baseSig = computeBundleSignature(_loadedBaseGamingData || INITIAL_GAMING_PRODUCTS)
+          saveLiveGamingCatalogToIdb(this.gamingProducts, baseSig, { updatedAt: new Date().toISOString() }).catch(() => {})
+        }
         saveDb(DB_KEYS.GAMING_CATEGORIES, this.gamingCategories)
         saveDb(DB_KEYS.GAMING_SUBCATEGORIES, this.gamingSubcategories)
         this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
@@ -2299,9 +2310,13 @@ export const useAdminStore = defineStore('admin', {
         this.persistStoreSettings()
       } else if (key === DB_KEYS.GAMING_PROVIDER_SITES) {
         saveDb(DB_KEYS.GAMING_PROVIDER_SITES, this.gamingProviderSites)
+        flushVaultWrites().catch(() => {})
         this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
         invalidateGamingCache()
         this.persistStoreSettings()
+      } else if (key === DB_KEYS.GAMING_PROVIDER_TXT_LISTS) {
+        saveDb(DB_KEYS.GAMING_PROVIDER_TXT_LISTS, this.gamingProviderTxtLists)
+        flushVaultWrites().catch(() => {})
       } else if (key === DB_KEYS.STORE_SETTINGS) {
         this.persistStoreSettings()
       } else if (key === DB_KEYS.PHYSICAL_PRODUCTS) {
@@ -2858,7 +2873,23 @@ export const useAdminStore = defineStore('admin', {
           }
         }
         if (Array.isArray(cloudSettings.gamingProviderSites) && cloudSettings.gamingProviderSites.length > 0) {
-          this.gamingProviderSites = cloudSettings.gamingProviderSites
+          const localList = Array.isArray(this.gamingProviderSites) ? this.gamingProviderSites : []
+          const mergedByKey = new Map()
+          cloudSettings.gamingProviderSites.forEach(cs => {
+            if (cs && cs.key) mergedByKey.set(cs.key, cs)
+          })
+          localList.forEach(ls => {
+            if (!ls || !ls.key) return
+            const existing = mergedByKey.get(ls.key)
+            if (!existing) {
+              mergedByKey.set(ls.key, ls)
+            } else {
+              const localTs = Number(ls.updatedAt || 0)
+              const cloudTs = Number(existing.updatedAt || 0)
+              mergedByKey.set(ls.key, localTs >= cloudTs ? { ...existing, ...ls } : { ...ls, ...existing })
+            }
+          })
+          this.gamingProviderSites = Array.from(mergedByKey.values())
           this.ensureGamingProviderSitesLoaded()
           saveDb(DB_KEYS.GAMING_PROVIDER_SITES, this.gamingProviderSites)
           marginChanged = true
@@ -5892,37 +5923,73 @@ export const useAdminStore = defineStore('admin', {
       }
       this.ensureGamingProviderSitesLoaded()
 
-      const pKey = (providerInfo?.providerKey || providerInfo?.name || 'mayorista_txt')
+      const rawKeyBase = String(providerInfo?.providerKey || providerInfo?.key || providerInfo?.name || 'mayorista_txt')
         .toLowerCase()
-        .replace(/[^a-z0-9]/g, '_')
-      if (pKey && pKey !== 'custom_provider') {
-        const existingSite = this.gamingProviderSites.find(s => s.key === pKey)
-        if (!existingSite && providerInfo?.name) {
-          this.gamingProviderSites.push({
-            key: pKey,
-            name: providerInfo.name,
-            shortName: providerInfo.name.slice(0, 12),
-            badge: `🏷️ ${providerInfo.name.slice(0, 14)}`,
-            url: providerInfo.url || '',
-            whatsapp: providerInfo.whatsapp || '',
-            tagColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
-            enabled: true,
-            includeInPvp: true,
-            isDefault: false,
-            notes: 'Agregado desde carga masiva TXT'
-          })
-          this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
-        } else if (existingSite) {
-          if (providerInfo?.url && !existingSite.url) existingSite.url = providerInfo.url
-          if (providerInfo?.whatsapp && !existingSite.whatsapp) existingSite.whatsapp = providerInfo.whatsapp
-          this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
-        }
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_|_$/g, '') || 'mayorista_txt'
+      const pKey = rawKeyBase === 'custom_provider' ? 'mayorista_txt' : rawKeyBase
+      const cleanUrl = (providerInfo?.url || '').trim()
+      const normalizedUrl = cleanUrl ? (/^https?:\/\//i.test(cleanUrl) ? cleanUrl : `https://${cleanUrl}`) : ''
+
+      const existingSite = this.gamingProviderSites.find(s => s.key === pKey)
+      const nowIso = new Date().toISOString()
+      if (!existingSite && providerInfo?.name) {
+        this.gamingProviderSites.push({
+          key: pKey,
+          name: providerInfo.name.trim(),
+          shortName: providerInfo.shortName?.trim() || providerInfo.name.trim().slice(0, 12),
+          badge: `📋 ${providerInfo.name.trim().slice(0, 14)}`,
+          url: normalizedUrl,
+          whatsapp: providerInfo.whatsapp || '',
+          email: providerInfo.email || '',
+          telegram: providerInfo.telegram || '',
+          bankAlias: providerInfo.bankAlias || '',
+          deliveryEstimate: providerInfo.deliveryEstimate || 'Inmediato',
+          discountPercent: Number(providerInfo.discountPercent || 0),
+          tagColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
+          enabled: true,
+          includeInPvp: providerInfo.includeInPvp !== false,
+          isDefault: false,
+          lastTxtUpdatedAt: nowIso,
+          lastTxtCount: analyzedItems.length,
+          updatedAt: Date.now(),
+          notes: providerInfo.notes || 'Agregado desde carga masiva TXT'
+        })
+      } else if (existingSite) {
+        if (normalizedUrl) existingSite.url = normalizedUrl
+        if (providerInfo?.whatsapp) existingSite.whatsapp = providerInfo.whatsapp
+        if (providerInfo?.email) existingSite.email = providerInfo.email
+        if (providerInfo?.telegram) existingSite.telegram = providerInfo.telegram
+        if (providerInfo?.bankAlias) existingSite.bankAlias = providerInfo.bankAlias
+        if (providerInfo?.deliveryEstimate) existingSite.deliveryEstimate = providerInfo.deliveryEstimate
+        if (providerInfo?.notes) existingSite.notes = providerInfo.notes
+        if (providerInfo?.discountPercent !== undefined) existingSite.discountPercent = Number(providerInfo.discountPercent || 0)
+        existingSite.lastTxtUpdatedAt = nowIso
+        existingSite.lastTxtCount = analyzedItems.length
+        existingSite.updatedAt = Date.now()
+      }
+      this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
+
+      if (providerInfo?.rawText && String(providerInfo.rawText).trim()) {
+        this.saveProviderTxtList({
+          id: providerInfo.txtListId || '',
+          providerKey: pKey,
+          providerName: providerInfo.name || existingSite?.name || 'Lista TXT',
+          listTitle: providerInfo.listTitle || `Lista ${new Date().toLocaleDateString('es-AR')}`,
+          rawText: providerInfo.rawText,
+          licenseType: providerInfo.licenseType || 'primary',
+          discountPercent: Number(providerInfo.discountPercent || 0),
+          itemsDetectedCount: analyzedItems.length,
+          notes: providerInfo.notes || ''
+        })
       }
 
       const result = applyGamingBatchUpdate(
         analyzedItems,
         this.gamingProducts,
-        { ...providerInfo, providerKey: pKey },
+        { ...providerInfo, providerKey: pKey, url: normalizedUrl },
         {
           storeMarginPercent: this.gamingStoreMarginPercent,
           resellerCommissionPercent: this.gamingResellerCommissionPercent,
@@ -5931,11 +5998,12 @@ export const useAdminStore = defineStore('admin', {
       )
 
       this.gamingProducts = result.updatedCatalog
-      this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
-      invalidateGamingCache()
+      this.isGamingCatalogLoaded = true
+      this.totalCatalogGamingCount = result.updatedCatalog.length
       this.persist(DB_KEYS.GAMING_PRODUCTS)
       return {
         success: true,
+        providerKey: pKey,
         updatedMatchesCount: result.updatedMatchesCount,
         createdNewCount: result.createdNewCount,
         totalCatalog: this.gamingProducts.length
@@ -6178,7 +6246,33 @@ export const useAdminStore = defineStore('admin', {
       }
       return this.gamingProviderSites
     },
-    addGamingProviderSite({ name, shortName = '', url = '', whatsapp = '', badge = '', includeInPvp = true, enabled = true, notes = '' }) {
+    setGamingProductVisibility(gameId, hidden) {
+      const idx = this.gamingProducts.findIndex(g => g.id === gameId)
+      if (idx === -1) return false
+      this.gamingProducts[idx] = {
+        ...this.gamingProducts[idx],
+        hidden: Boolean(hidden)
+      }
+      this.persist(DB_KEYS.GAMING_PRODUCTS)
+      return true
+    },
+
+    addGamingProviderSite({
+      name,
+      shortName = '',
+      url = '',
+      whatsapp = '',
+      email = '',
+      telegram = '',
+      bankAlias = '',
+      discountPercent = 0,
+      deliveryEstimate = 'Inmediato',
+      badge = '',
+      includeInPvp = true,
+      enabled = true,
+      notes = '',
+      txtListText = ''
+    }) {
       if (!name || !String(name).trim()) {
         return { error: 'Ingresa el nombre del sitio o proveedor.' }
       }
@@ -6190,36 +6284,58 @@ export const useAdminStore = defineStore('admin', {
       while (this.gamingProviderSites.some(s => s.key === key)) {
         key = `${baseSlug}_${suffix++}`
       }
+      const rawUrl = String(url || '').trim()
+      const normalizedUrl = rawUrl ? (/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl.replace(/^\/+/, '')}`) : ''
+
       const newSite = {
         key,
         name: cleanName,
-        shortName: (shortName && String(shortName).trim()) || cleanName.slice(0, 12),
+        shortName: (shortName && String(shortName).trim()) || cleanName.slice(0, 14),
         badge: (badge && String(badge).trim()) || `🌐 ${cleanName.slice(0, 16)}`,
-        url: String(url || '').trim(),
+        url: normalizedUrl,
         whatsapp: String(whatsapp || '').trim(),
+        email: String(email || '').trim(),
+        telegram: String(telegram || '').trim(),
+        bankAlias: String(bankAlias || '').trim(),
+        discountPercent: Number(discountPercent || 0),
+        deliveryEstimate: String(deliveryEstimate || 'Inmediato').trim(),
         tagColor: 'bg-teal-500/20 text-teal-300 border-teal-500/30',
         enabled: enabled !== false,
         includeInPvp: includeInPvp !== false,
         isDefault: false,
+        updatedAt: Date.now(),
+        lastScrapedAt: '',
+        lastScrapedCount: 0,
         notes: String(notes || 'Sitio proveedor agregado por administrador').trim()
       }
       this.gamingProviderSites.push(newSite)
-      this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
-      invalidateGamingCache()
       this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
+
+      if (txtListText && String(txtListText).trim()) {
+        this.saveProviderTxtList({
+          providerKey: key,
+          providerName: cleanName,
+          listTitle: `Lista Principal ${cleanName}`,
+          rawText: String(txtListText).trim()
+        })
+      }
       return { success: true, site: newSite }
     },
     updateGamingProviderSite(key, updates = {}) {
       this.ensureGamingProviderSitesLoaded()
       const idx = this.gamingProviderSites.findIndex(s => s.key === key)
       if (idx === -1) return { error: 'Sitio proveedor no encontrado' }
+      const next = { ...updates }
+      if (next.url !== undefined) {
+        const rawUrl = String(next.url || '').trim()
+        next.url = rawUrl ? (/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl.replace(/^\/+/, '')}`) : ''
+      }
       this.gamingProviderSites[idx] = {
         ...this.gamingProviderSites[idx],
-        ...updates,
-        key
+        ...next,
+        key,
+        updatedAt: Date.now()
       }
-      this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
-      invalidateGamingCache()
       this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
       return { success: true, site: this.gamingProviderSites[idx] }
     },
@@ -6229,10 +6345,99 @@ export const useAdminStore = defineStore('admin', {
       if (!target) return { error: 'Sitio proveedor no encontrado' }
       if (target.isDefault) return { error: 'Los sitios base no pueden eliminarse; puedes desactivarlos.' }
       this.gamingProviderSites = this.gamingProviderSites.filter(s => s.key !== key)
-      this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
-      invalidateGamingCache()
+      this.gamingProviderTxtLists = (this.gamingProviderTxtLists || []).filter(t => t.providerKey !== key)
+      this.persist(DB_KEYS.GAMING_PROVIDER_TXT_LISTS)
       this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
       return { success: true }
+    },
+
+    getProviderTxtLists(providerKey = '') {
+      const lists = Array.isArray(this.gamingProviderTxtLists) ? this.gamingProviderTxtLists : []
+      if (!providerKey) return lists
+      return lists.filter(t => t.providerKey === providerKey)
+    },
+
+    saveProviderTxtList({
+      id = '',
+      providerKey = '',
+      providerName = '',
+      listTitle = '',
+      rawText = '',
+      licenseType = 'primary',
+      discountPercent = 0,
+      itemsDetectedCount = 0,
+      notes = ''
+    }) {
+      const text = String(rawText || '').trim()
+      if (!text) return { error: 'La lista TXT está vacía.' }
+      this.ensureGamingProviderSitesLoaded()
+
+      const cleanKey = String(providerKey || providerName || 'mayorista_txt')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_|_$/g, '') || 'mayorista_txt'
+
+      const site = this.gamingProviderSites.find(s => s.key === cleanKey)
+      const resolvedName = String(providerName || site?.name || cleanKey).trim()
+      const lineCount = text.split(/\r?\n/).filter(l => l.trim()).length
+      const nowIso = new Date().toISOString()
+
+      if (!Array.isArray(this.gamingProviderTxtLists)) this.gamingProviderTxtLists = []
+
+      let savedEntry = null
+      const targetId = id || `TXT-${cleanKey}`
+      const existingIdx = this.gamingProviderTxtLists.findIndex(t => t.id === targetId)
+
+      if (existingIdx !== -1) {
+        this.gamingProviderTxtLists[existingIdx] = {
+          ...this.gamingProviderTxtLists[existingIdx],
+          providerKey: cleanKey,
+          providerName: resolvedName,
+          listTitle: listTitle?.trim() || this.gamingProviderTxtLists[existingIdx].listTitle || `Lista ${resolvedName}`,
+          rawText: text,
+          licenseType: licenseType || 'primary',
+          discountPercent: Number(discountPercent || 0),
+          itemsDetectedCount: Number(itemsDetectedCount || lineCount),
+          lineCount,
+          notes: notes !== undefined ? String(notes).trim() : (this.gamingProviderTxtLists[existingIdx].notes || ''),
+          updatedAt: nowIso
+        }
+        savedEntry = this.gamingProviderTxtLists[existingIdx]
+      } else {
+        savedEntry = {
+          id: targetId,
+          providerKey: cleanKey,
+          providerName: resolvedName,
+          listTitle: listTitle?.trim() || `Lista ${resolvedName}`,
+          rawText: text,
+          licenseType: licenseType || 'primary',
+          discountPercent: Number(discountPercent || 0),
+          itemsDetectedCount: Number(itemsDetectedCount || lineCount),
+          lineCount,
+          notes: String(notes || '').trim(),
+          updatedAt: nowIso
+        }
+        this.gamingProviderTxtLists.unshift(savedEntry)
+      }
+
+      if (site) {
+        site.lastTxtUpdatedAt = nowIso
+        site.lastTxtCount = lineCount
+        site.updatedAt = Date.now()
+        this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
+      }
+
+      this.persist(DB_KEYS.GAMING_PROVIDER_TXT_LISTS)
+      return { success: true, entry: savedEntry }
+    },
+
+    deleteProviderTxtList(listId) {
+      if (!Array.isArray(this.gamingProviderTxtLists)) return false
+      this.gamingProviderTxtLists = this.gamingProviderTxtLists.filter(t => t.id !== listId)
+      this.persist(DB_KEYS.GAMING_PROVIDER_TXT_LISTS)
+      return true
     },
     setGamingFulfillmentProvider(orderId, providerKey, customCost = null) {
       const order = (this.orders || []).find(o => o.id === orderId)
@@ -7693,10 +7898,21 @@ export const useAdminStore = defineStore('admin', {
     async syncGamingFromApi(onProgress = null) {
       try {
         await this.ensureGamingProductsLoaded()
-        const scrapeRes = await fetchLiveGamingScrapes(this.gamingProviderSites, onProgress)
+        const scrapeRes = await fetchLiveGamingScrapes(this.gamingProviderSites, onProgress, this.adminSessionToken)
         if (!scrapeRes || !Array.isArray(scrapeRes.batches) || scrapeRes.batches.length === 0) {
           throw new Error('No se pudo obtener respuesta en vivo de las webs proveedoras. Verifica conexión e intenta nuevamente.')
         }
+
+        const nowIso = new Date().toISOString()
+        scrapeRes.batches.forEach(batch => {
+          const site = (this.gamingProviderSites || []).find(s => s.key === batch.sourceKey)
+          if (site) {
+            site.lastScrapedAt = nowIso
+            site.lastScrapedCount = (site.lastScrapedCount || 0) + (batch.items?.length || 0)
+            site.updatedAt = Date.now()
+          }
+        })
+        this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
 
         const { updatedCatalog, stats } = mergeLiveScrapedBatchesIntoCatalog(
           this.gamingProducts,
@@ -7707,10 +7923,8 @@ export const useAdminStore = defineStore('admin', {
         this.gamingProducts = updatedCatalog
         this.isGamingCatalogLoaded = true
         this.totalCatalogGamingCount = updatedCatalog.length
-        this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
-        this.lastGamingScrapeTime = new Date().toISOString()
+        this.lastGamingScrapeTime = nowIso
         saveDb(DB_KEYS.GAMING_LAST_SCRAPE, this.lastGamingScrapeTime)
-        invalidateGamingCache()
 
         const baseSig = computeBundleSignature(_loadedBaseGamingData || INITIAL_GAMING_PRODUCTS)
         await saveLiveGamingCatalogToIdb(updatedCatalog, baseSig, {
@@ -7738,6 +7952,59 @@ export const useAdminStore = defineStore('admin', {
           success: false,
           error: err?.message || 'No se pudo conectar en vivo con los proveedores gaming'
         }
+      }
+    },
+
+    async scrapeSingleGamingSite(siteKey, onProgress = null) {
+      try {
+        await this.ensureGamingProductsLoaded()
+        this.ensureGamingProviderSitesLoaded()
+        const site = (this.gamingProviderSites || []).find(s => s.key === siteKey)
+        if (!site) return { success: false, error: 'Sitio proveedor no encontrado.' }
+        if (!site.url && site.key === 'mayorista_txt') {
+          return { success: false, error: 'Este proveedor usa Lista .TXT (cárgalo desde el gestor TXT).' }
+        }
+
+        const scrapeRes = await fetchSingleSiteScrape(site, this.adminSessionToken, onProgress)
+        if (!scrapeRes || !Array.isArray(scrapeRes.batches) || scrapeRes.batches.length === 0) {
+          const detail = scrapeRes?.lastErrors?.[siteKey] || 'La web no devolvió productos compatibles o bloqueó la solicitud automática.'
+          return { success: false, error: detail }
+        }
+
+        const totalFetched = scrapeRes.batches.reduce((acc, b) => acc + (b.items?.length || 0), 0)
+        const { updatedCatalog, stats } = mergeLiveScrapedBatchesIntoCatalog(
+          this.gamingProducts,
+          scrapeRes.batches,
+          this.gamingProviderSites
+        )
+
+        site.lastScrapedAt = new Date().toISOString()
+        site.lastScrapedCount = totalFetched
+        site.updatedAt = Date.now()
+        this.persist(DB_KEYS.GAMING_PROVIDER_SITES)
+
+        this.gamingProducts = updatedCatalog
+        this.isGamingCatalogLoaded = true
+        this.totalCatalogGamingCount = updatedCatalog.length
+        this.lastGamingScrapeTime = site.lastScrapedAt
+        saveDb(DB_KEYS.GAMING_LAST_SCRAPE, this.lastGamingScrapeTime)
+
+        const baseSig = computeBundleSignature(_loadedBaseGamingData || INITIAL_GAMING_PRODUCTS)
+        await saveLiveGamingCatalogToIdb(updatedCatalog, baseSig, {
+          sourcesSucceeded: [siteKey],
+          stats
+        })
+        this.persist(DB_KEYS.GAMING_PRODUCTS)
+
+        return {
+          success: true,
+          siteName: site.name,
+          scrapedCount: totalFetched,
+          updatedGames: stats.updatedGames,
+          newlyAdded: stats.newlyAdded
+        }
+      } catch (err) {
+        return { success: false, error: err?.message || 'Error al scrapear sitio' }
       }
     },
 
