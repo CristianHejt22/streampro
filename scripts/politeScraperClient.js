@@ -196,7 +196,7 @@ export class PoliteHostScheduler {
       try {
         const headers = {
           'User-Agent': USER_AGENT_BOT,
-          'Accept': 'application/json, text/html, application/xhtml+xml, */*;q=0.8',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7',
           'Accept-Language': 'es-AR,es;q=0.9,en;q=0.7',
           ...(options.headers || {})
         }

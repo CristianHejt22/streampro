@@ -211,7 +211,14 @@ async function scrapeArgentinaPlay({ catFilter = null } = {}) {
   const mergedByKey = new Map()
   let blockedHttpStatus = 0
 
-  const parseArgPlayPage = (html, cat) => {
+  const parseArgPlayPage = (rawBody, cat) => {
+    let html = rawBody
+    if (typeof rawBody === 'string' && rawBody.trim().startsWith('{')) {
+      try {
+        const parsedJson = JSON.parse(rawBody)
+        if (typeof parsedJson?.html === 'string') html = parsedJson.html
+      } catch {}
+    }
     const blocks = html.split('js-item-product')
     if (blocks.length <= 1) return { pageSig: '', items: [] }
 
@@ -781,7 +788,14 @@ async function scrapePaleGames(psImageMap, { catFilter = null } = {}) {
   const mergedByKey = new Map()
   let blockedHttpStatus = 0
 
-  const parsePalePage = (html, cat) => {
+  const parsePalePage = (rawBody, cat) => {
+    let html = rawBody
+    if (typeof rawBody === 'string' && rawBody.trim().startsWith('{')) {
+      try {
+        const parsedJson = JSON.parse(rawBody)
+        if (typeof parsedJson?.html === 'string') html = parsedJson.html
+      } catch {}
+    }
     const blocks = html.split('js-item-product')
     if (blocks.length <= 1) return { pageSig: '', items: [] }
 
@@ -789,7 +803,7 @@ async function scrapePaleGames(psImageMap, { catFilter = null } = {}) {
     const extracted = []
 
     for (let i = 1; i < blocks.length; i++) {
-      const b = blocks[i].slice(0, 7500)
+      const b = blocks[i]
       const rawHref = b.match(/href="(https:\/\/palegames\.mitiendanube\.com\/productos\/[^"]+)"/i)?.[1]
         || b.match(/href="(\/productos\/[^"]+)"/i)?.[1]
         || ''
@@ -806,11 +820,13 @@ async function scrapePaleGames(psImageMap, { catFilter = null } = {}) {
 
       let cPri = 0
       let cSec = 0
+      let variantImg = ''
       const variantsAttr = b.match(/data-variants="([^"]+)"/i)?.[1]
       if (variantsAttr) {
         try {
           const variants = JSON.parse(decodeHtmlEntities(variantsAttr))
           if (Array.isArray(variants) && variants.length > 0) {
+            variantImg = variants.find(v => v?.image_url)?.image_url || ''
             variants.forEach(v => {
               const vp = Number(v.promotional_price_number || v.price_number || 0)
               if (vp <= 100) return
@@ -853,7 +869,8 @@ async function scrapePaleGames(psImageMap, { catFilter = null } = {}) {
       let rawImg = b.match(/data-srcset="([^",\s]+)/i)?.[1]
         || b.match(/srcset="([^",\s]+)/i)?.[1]
         || b.match(/data-src="([^"]+)"/i)?.[1]
-        || b.match(/src="(https?:\/\/[^"]+|\/\/acdn[^"]+)"/i)?.[1]
+        || b.match(/src="(https?:\/\/[^"]+|\/\/acdn[^"]+|\/\/dcdn[^"]+)"/i)?.[1]
+        || variantImg
         || ''
       if (rawImg.startsWith('//')) rawImg = `https:${rawImg}`
       const bestImage = rawImg.startsWith('http') ? rawImg : (psImageMap?.get(norm) || FALLBACK_IMAGE)
@@ -1130,7 +1147,7 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
         // 5. TiendaNube & HTML genérico (WooCommerce HTML / <article> / .product)
         const blocks = html.split(/js-item-product|js-product-container|<li[^>]+class="[^"]*\bproduct\b|<article[^>]+class="[^"]*\bproduct|<div[^>]+class="[^"]*product-card/i)
         for (let i = 1; i < blocks.length; i++) {
-          const b = blocks[i].slice(0, 4500)
+          const b = blocks[i].replace(/data-variants="[^"]*"/gi, '').slice(0, 12000)
           const relHref = b.match(/href="([^"]+)"/i)?.[1]?.split('?')[0] || ''
           const href = relHref.startsWith('http') ? relHref : (relHref.startsWith('/') ? `${origin}${relHref}` : customUrl)
           const title =
@@ -1161,7 +1178,14 @@ async function scrapeCustomGamingSite(customUrl, sourceKey = 'custom', sourceLab
         const tnUrl = `${customUrl.replace(/\/$/, '')}${sep}results_only=true&limit=48&page=${page}`
         const tnRes = await politeFetch(tnUrl, { minDelayMs: 600, timeoutMs: 8000, respectRobots: true }).catch(() => null)
         if (!tnRes?.ok) break
-        const html = await tnRes.text()
+        const rawText = await tnRes.text()
+        let html = rawText
+        if (rawText.trim().startsWith('{')) {
+          try {
+            const pj = JSON.parse(rawText)
+            if (typeof pj?.html === 'string') html = pj.html
+          } catch {}
+        }
         const blocks = html.split(/js-item-product|js-product-container/i)
         if (blocks.length <= 1) break
         for (let i = 1; i < blocks.length; i++) {
