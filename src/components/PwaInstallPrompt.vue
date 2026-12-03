@@ -8,6 +8,7 @@ import {
   isInAppNotificationEnabled,
   enableInAppNotification,
   playNotificationSound,
+  saveNotificationPrefs,
   isAnyNotificationActive
 } from '../services/notifications'
 import { useToastStore } from '../store/toast'
@@ -131,13 +132,16 @@ const handleNotificationToggle = async () => {
 
 const activateInAppOnly = () => {
   enableInAppNotification()
+  saveNotificationPrefs({ muted: false, soundEnabled: true })
   inAppNotifActive.value = true
   showUnblockModal.value = false
+  playNotificationSound('default')
   toast.add('🔔 ¡Alertas en la web activadas! Recibirás avisos sonoros y en pantalla cuando tu pedido cambie.', 'success')
 }
 
 const testNotificationChime = () => {
-  playNotificationSound()
+  saveNotificationPrefs({ soundEnabled: true, muted: false })
+  playNotificationSound('applicant')
   toast.add('🎵 Sonido de alerta StreamePro reproducido.', 'info')
 }
 

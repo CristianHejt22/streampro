@@ -45,7 +45,7 @@ service cloud.firestore {
       allow get: if true;
       allow list: if false;
       allow create, update: if hasNoPlaintextSecrets() && isValidDocumentSize() &&
-                            request.resource.data.updatedAt is string &&
+                            (request.resource.data.updatedAt is string || request.resource.data.updatedAt is int || request.resource.data.updatedAt is number) &&
                             !('accessToken' in request.resource.data);
       allow delete: if isAdmin();
     }

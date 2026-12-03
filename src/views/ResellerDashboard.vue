@@ -5,6 +5,7 @@ import { useToastStore } from '../store/toast'
 import { loadDb, DB_KEYS } from '../services/db'
 import { toPng } from 'html-to-image'
 import { generateMarketingCopy } from '../utils/marketing'
+import { sendLocalNotification, playNotificationSound } from '../services/notifications'
 const FlyerGeneratorModal = defineAsyncComponent(() => import('../components/FlyerGeneratorModal.vue'))
 const SharePlaqueModal = defineAsyncComponent(() => import('../components/SharePlaqueModal.vue'))
 const ReceiptViewerModal = defineAsyncComponent(() => import('../components/ReceiptViewerModal.vue'))
@@ -403,6 +404,41 @@ const resellerAlerts = computed(() => {
     a.resellerId !== 'DIRECT'
   )
 })
+
+const _seenResellerAlertIds = new Set((adminStore.resellerAlerts || []).map(a => a.id))
+watch(
+  () => (adminStore.resellerAlerts || []).map(a => a.id),
+  (ids) => {
+    ids.forEach((id) => {
+      if (!id || _seenResellerAlertIds.has(id)) return
+      _seenResellerAlertIds.add(id)
+      const alertObj = (adminStore.resellerAlerts || []).find(a => a.id === id)
+      if (!alertObj || alertObj.resellerId === 'DIRECT') return
+      if (alertObj.resellerId !== currentResellerId.value && alertObj.resellerId !== 'ALL') return
+      sendLocalNotification(alertObj.title || '🔔 Comunicado del Proveedor', {
+        body: String(alertObj.message || '').slice(0, 140),
+        tag: `spro-res-alt-${id}`,
+        feedId: `res-alt-${id}`,
+        category: 'support',
+        tone: 'support',
+        url: '/revendedor'
+      })
+    })
+  }
+)
+
+const testResellerBrowserAlert = () => {
+  playNotificationSound('support')
+  sendLocalNotification('🔔 Prueba de Alerta para Revendedor', {
+    body: 'Las alertas de pedidos, claves y renovaciones de StreamePro están activas.',
+    tag: `spro-res-test-${Date.now()}`,
+    category: 'support',
+    tone: 'support',
+    recordFeed: false,
+    skipCategoryCheck: true
+  })
+  toast.add('🔔 Sonido y alerta de prueba enviados.', 'info')
+}
 
 // Modal para ver los Datos de Transferencia Bancaria del Proveedor
 const showProviderBankModal = ref(false)
@@ -1949,6 +1985,14 @@ const submitResellerGameInquiry = () => {
             <h4 class="font-black text-indigo-300 text-sm">Alertas del Proveedor (Auditoría: YA FUE AVISADO)</h4>
           </div>
           <div class="flex items-center gap-3">
+            <button
+              type="button"
+              @click="testResellerBrowserAlert"
+              class="text-[11px] text-indigo-300 hover:text-white bg-indigo-500/15 hover:bg-indigo-500/30 border border-indigo-500/30 px-2 py-0.5 rounded-lg font-bold cursor-pointer transition"
+              title="Probar sonido y notificación en navegador"
+            >
+              🔔 Probar Alerta
+            </button>
             <span class="text-[11px] font-mono text-slate-400">{{ resellerAlerts.length }} comunicado(s)</span>
             <button 
               @click="clearAllResellerAlerts" 

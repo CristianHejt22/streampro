@@ -1,8 +1,22 @@
 <script setup>
-import { ref, computed, watch, onMounted, nextTick, defineAsyncComponent } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { useAdminStore, useResellerStore, isPackageOrder, isGamingOrder } from '../store/admin'
 import { useToastStore } from '../store/toast'
+import { sendNotifyGateway, decodeAdminImportPayload } from '../services/notifyGateway'
+import {
+  subscribeNotificationCenter,
+  saveNotificationPrefs,
+  markNotificationRead,
+  markAllNotificationsRead,
+  clearNotificationFeed,
+  requestNotificationPermission,
+  playNotificationSound,
+  getNotificationPermission,
+  isNotificationSupported,
+  isInAppNotificationEnabled,
+  enableInAppNotification
+} from '../services/notifications'
 import {
   loadDb,
   DB_KEYS,
@@ -40,6 +54,7 @@ const adminStore = useAdminStore()
 const resellerStore = useResellerStore()
 const toast = useToastStore()
 const router = useRouter()
+const route = useRoute()
 
 // Formateo de etiqueta de dispositivos para combos oficiales o personalizados
 const formatDevicesBadge = (pkg) => {
@@ -3992,32 +4007,198 @@ const saveTelegramSettings = () => {
   toast.add('¡Configuración de Telegram guardada!', 'success')
 }
 
+const showNotifCenterModal = ref(false)
+const showBotImportModal = ref(false)
+const botImportInput = ref('')
+const isImportingFromBot = ref(false)
+const cloudPermissionBlocked = ref(false)
+const cloudSyncLastCheckMsg = ref('')
+
+const notifFeed = ref([])
+const notifUnreadCount = ref(0)
+const notifPrefs = ref({
+  desktopEnabled: true,
+  soundEnabled: true,
+  notifyOrders: true,
+  notifyApplications: true,
+  notifySupport: true,
+  notifyPromos: true,
+  muted: false
+})
+const notifPermissionStatus = ref(getNotificationPermission())
+const notifInAppActive = ref(isInAppNotificationEnabled())
+let _unsubscribeNotifCenter = null
+
+const refreshNotifPermissionsState = () => {
+  notifPermissionStatus.value = getNotificationPermission()
+  notifInAppActive.value = isInAppNotificationEnabled()
+}
+
+const handleToggleNotifPref = (prefKey) => {
+  const updated = saveNotificationPrefs({ [prefKey]: !notifPrefs.value[prefKey] })
+  notifPrefs.value = updated
+  toast.add('Preferencias de notificación actualizadas', 'info')
+}
+
+const handleEnableDesktopNotifications = async () => {
+  const res = await requestNotificationPermission()
+  refreshNotifPermissionsState()
+  if (res.success) {
+    saveNotificationPrefs({ desktopEnabled: true, muted: false })
+    toast.add('🔔 Notificaciones del navegador activadas correctamente', 'success')
+  } else {
+    enableInAppNotification()
+    refreshNotifPermissionsState()
+    toast.add(res.error || 'Activadas alertas sonoras e internas en la web', 'warning')
+  }
+}
+
+const handleTestNotifTone = (tone = 'applicant') => {
+  saveNotificationPrefs({ muted: false, soundEnabled: true })
+  playNotificationSound(tone)
+  const labels = {
+    applicant: 'Nueva Solicitud',
+    order: 'Nuevo Pedido',
+    support: 'Soporte / Reclamo',
+    default: 'General'
+  }
+  toast.add(`🔊 Sonido probado: ${labels[tone] || 'Alerta'}`, 'info')
+}
+
+const handleNotifItemClick = (item) => {
+  if (!item) return
+  markNotificationRead(item.id)
+  showNotifCenterModal.value = false
+  if (item.url) {
+    try {
+      const parsed = new URL(item.url, window.location.origin)
+      const qTab = String(parsed.searchParams.get('tab') || '').trim()
+      const qSub = String(parsed.searchParams.get('sub') || '').trim()
+      const qSubTab = String(parsed.searchParams.get('subtab') || '').trim()
+      if (qTab) adminTab.value = qTab
+      if (qTab === 'orders' && qSub && ['streaming', 'gaming', 'physical'].includes(qSub)) {
+        ordersSubSection.value = qSub
+      }
+      if (qTab === 'marketing' && qSubTab) {
+        marketingInitialSubTab.value = qSubTab
+      }
+      if (qTab === 'resellers') {
+        applicationFilter.value = 'pending'
+      }
+    } catch {}
+  }
+}
+
+const handleSubmitBotImport = () => {
+  const raw = botImportInput.value.trim()
+  if (!raw) {
+    toast.add('Pega el enlace o código enviado por el Bot de Telegram.', 'warning')
+    return
+  }
+  isImportingFromBot.value = true
+  try {
+    const res = adminStore.importIncomingRecordFromBot(raw)
+    if (res.error) {
+      toast.add(res.error, 'error')
+      return
+    }
+    botImportInput.value = ''
+    showBotImportModal.value = false
+    if (res.targetTab) adminTab.value = res.targetTab
+    if (res.targetTab === 'marketing' && res.targetSubTab) {
+      marketingInitialSubTab.value = res.targetSubTab
+    }
+    if (res.targetTab === 'resellers') {
+      applicationFilter.value = 'pending'
+    }
+    toast.add(
+      res.alreadyExists
+        ? '✅ El registro del bot ya existía en tu panel y fue actualizado.'
+        : '📥 ¡Solicitud / registro importado desde el Bot al panel correctamente!',
+      'success'
+    )
+  } finally {
+    isImportingFromBot.value = false
+  }
+}
+
+const checkCloudPermissionsHealth = async () => {
+  try {
+    const res = await testFirebaseConnection(adminStore.firebaseConfig)
+    const msg = String(res?.message || '')
+    const isPermErr = !res?.success && /permission|insufficient/i.test(msg)
+    cloudPermissionBlocked.value = isPermErr
+    cloudSyncLastCheckMsg.value = msg
+  } catch {
+    cloudPermissionBlocked.value = false
+  }
+}
+
+const applyIncomingQueryActions = () => {
+  const qTab = String(route.query?.tab || '').trim()
+  const qSub = String(route.query?.sub || '').trim()
+  const qSubTab = String(route.query?.subtab || '').trim()
+  const qPayload = String(route.query?.import_payload || '').trim()
+
+  if (qTab) {
+    adminTab.value = qTab
+    if (qTab === 'orders' && qSub && ['streaming', 'gaming', 'physical'].includes(qSub)) {
+      ordersSubSection.value = qSub
+    }
+    if (qTab === 'marketing' && qSubTab) {
+      marketingInitialSubTab.value = qSubTab
+    }
+    if (qTab === 'resellers') {
+      applicationFilter.value = 'pending'
+    }
+  }
+
+  if (qPayload && isAdminAuthenticated.value) {
+    const res = adminStore.importIncomingRecordFromBot(qPayload)
+    if (res?.success) {
+      if (res.targetTab) adminTab.value = res.targetTab
+      if (res.targetTab === 'marketing' && res.targetSubTab) {
+        marketingInitialSubTab.value = res.targetSubTab
+      }
+      if (res.targetTab === 'resellers') {
+        applicationFilter.value = 'pending'
+      }
+      toast.add('📥 ¡Solicitud recibida desde el Bot e importada al Panel!', 'success')
+      const cleanedQuery = { ...route.query }
+      delete cleanedQuery.import_payload
+      router.replace({ path: route.path, query: cleanedQuery }).catch(() => {})
+    } else if (res?.error) {
+      toast.add(res.error, 'warning')
+    }
+  }
+}
+
+watch(() => route.fullPath, () => {
+  applyIncomingQueryActions()
+})
+
 const testTelegramBot = async () => {
   const useServerEnv = Boolean(adminStore.serverAuthStatus?.telegramServerConfigured)
-  if ((!telegramForm.value.botToken || !telegramForm.value.chatId) && !useServerEnv) {
+  const isLocalHost = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname.toLowerCase())
+  if ((!telegramForm.value.botToken || !telegramForm.value.chatId) && !useServerEnv && !isLocalHost) {
     toast.add('Ingresa el Bot Token y Chat ID (o configúralos en Vercel Env) antes de probar', 'error')
     return
   }
   isTestingTelegram.value = true
   try {
-    const res = await fetch('/api/notify-order', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(adminStore.adminSessionToken ? { Authorization: `Bearer ${adminStore.adminSessionToken}` } : {})
-      },
-      body: JSON.stringify({
+    const gw = await sendNotifyGateway(
+      {
         test: true,
         ...(telegramForm.value.botToken ? { telegramToken: telegramForm.value.botToken } : {}),
         ...(telegramForm.value.chatId ? { telegramChatId: telegramForm.value.chatId } : {})
-      })
-    })
-    const data = await res.json()
-    if (res.ok && data.success) {
-      toast.add('¡Mensaje de prueba enviado con éxito a Telegram! Revisa tu teléfono.', 'success')
+      },
+      { authToken: adminStore.adminSessionToken || '' }
+    )
+    if (gw.success) {
+      const viaLabel = gw.via === 'remote-prod' ? ' (vía servidor streamepro.me)' : ''
+      toast.add(`¡Mensaje de prueba enviado con éxito a Telegram${viaLabel}! Revisa tu teléfono.`, 'success')
     } else {
-      toast.add(`Error de Telegram: ${data.error || data.result?.description || data.message || 'No se pudo enviar'}`, 'error')
+      toast.add(`Error de Telegram: ${gw.error || 'No se pudo enviar'}`, 'error')
     }
   } catch (e) {
     toast.add('Error al conectar con la API de notificaciones: ' + e.message, 'error')
@@ -4746,12 +4927,27 @@ const manualCloudSync = async () => {
   }
 }
 
+const onAdminSessionReady = () => {
+  adminStore.initCloudSync()
+  refreshSecurityStatus()
+  checkCloudPermissionsHealth()
+  applyIncomingQueryActions()
+}
+
 onMounted(async () => {
-  // Asegurar catálogos públicos (sin descargar PII/órdenes antes de autenticar)
+  refreshNotifPermissionsState()
+  _unsubscribeNotifCenter = subscribeNotificationCenter(({ feed, prefs, unreadCount }) => {
+    notifFeed.value = feed || []
+    notifPrefs.value = prefs || notifPrefs.value
+    notifUnreadCount.value = Number(unreadCount || 0)
+  })
+
+  // Asegurar catálogos públicos y recargar bóveda local fresca entre pestañas
   adminStore.ensurePhysicalProductsLoaded()
   adminStore.ensureGamingProviderSitesLoaded()
   adminStore.ensureGamingProductsLoaded()
   adminStore.initStoreSettingsSync().catch(() => {})
+  await adminStore.reloadAllFromStorage()
 
   // Recargar aplicaciones de revendedores desde Bóveda local
   const freshApps = loadDb(DB_KEYS.RESELLER_APPLICATIONS, null)
@@ -4768,8 +4964,7 @@ onMounted(async () => {
   if (!isAdminAuthenticated.value) {
     if (srvStatus?.authenticated) {
       isAdminAuthenticated.value = true
-      adminStore.initCloudSync()
-      refreshSecurityStatus()
+      onAdminSessionReady()
       toast.add(`¡Sesión verificada en servidor! Bienvenido, ${adminStore.adminAuth?.name || 'Administrador'}.`, 'success')
     } else {
       const saved = await getRememberedSession('admin')
@@ -4777,8 +4972,7 @@ onMounted(async () => {
         const masterUser = (adminStore.adminAuth?.username || 'admin').toLowerCase()
         if ((saved.username?.toLowerCase() === masterUser || saved.id === 'admin') && !srvStatus?.serverConfigured) {
           isAdminAuthenticated.value = true
-          adminStore.initCloudSync()
-          refreshSecurityStatus()
+          onAdminSessionReady()
           toast.add(`¡Bienvenido de nuevo, ${adminStore.adminAuth?.name || 'Administrador'}! Sesión Vault v3 restaurada.`, 'success')
         }
       }
@@ -4790,6 +4984,13 @@ onMounted(async () => {
   }
 })
 
+onUnmounted(() => {
+  if (typeof _unsubscribeNotifCenter === 'function') {
+    try { _unsubscribeNotifCenter() } catch {}
+    _unsubscribeNotifCenter = null
+  }
+})
+
 watch(adminTab, (newTab) => {
   if (newTab === 'resellers' && isAdminAuthenticated.value) {
     adminStore.syncFromCloud().catch(() => {})
@@ -4797,6 +4998,7 @@ watch(adminTab, (newTab) => {
   if (newTab === 'database' && isAdminAuthenticated.value) {
     refreshSecurityStatus()
     adminStore.fetchServerAuthStatus().catch(() => {})
+    checkCloudPermissionsHealth()
   }
 })
 
@@ -4815,8 +5017,7 @@ const handleAdminLogin = async () => {
     const res = await adminStore.verifyAdminCredentials(u, p)
     if (res.success) {
       isAdminAuthenticated.value = true
-      adminStore.initCloudSync()
-      refreshSecurityStatus()
+      onAdminSessionReady()
       if (rememberAdminSession.value) {
         await saveRememberedSession('admin', {
           id: 'admin',
@@ -4855,13 +5056,12 @@ const handleInitialMasterSetup = async () => {
     if (res.success) {
       isVaultLockoutSetupMode.value = false
       isAdminAuthenticated.value = true
-      adminStore.initCloudSync()
+      onAdminSessionReady()
       await saveRememberedSession('admin', {
         id: 'admin',
         username: initialMasterForm.value.username.trim().toLowerCase(),
         name: initialMasterForm.value.name
       })
-      refreshSecurityStatus()
       toast.add('🛡️ ¡Bóveda AES-256-GCM inicializada y Clave Maestra cifrada con PBKDF2!', 'success')
     } else {
       adminLoginError.value = res.error || 'Error configurando la Clave Maestra'
@@ -4879,8 +5079,7 @@ const handleAdminBiometricLogin = async () => {
     const res = await authenticateWithBiometrics('admin')
     if (res.success) {
       isAdminAuthenticated.value = true
-      adminStore.initCloudSync()
-      refreshSecurityStatus()
+      onAdminSessionReady()
       if (rememberAdminSession.value) {
         await saveRememberedSession('admin', { id: 'admin', username: adminStore.adminAuth?.username || 'admin', name: adminStore.adminAuth?.name || 'Administrador Principal' })
       }
@@ -6301,6 +6500,30 @@ const deletePackageItem = (pkgId) => {
           :title="adminStore.isPhysicalStoreVisible ? 'Desactivar tienda de productos físicos en el catálogo y menú' : 'Activar tienda de productos físicos en el catálogo y menú'"
         >
           <span>{{ adminStore.isPhysicalStoreVisible ? '📦 Físicos en Catálogo: ACTIVA' : '📦 Físicos en Catálogo: DESACTIVADA' }}</span>
+        </button>
+        <button
+          type="button"
+          @click="showNotifCenterModal = true; refreshNotifPermissionsState()"
+          class="relative bg-indigo-500/20 hover:bg-indigo-500/35 text-indigo-200 hover:text-white font-black text-xs px-3.5 py-2.5 rounded-xl border border-indigo-400/50 transition flex items-center gap-1.5 cursor-pointer shadow"
+          title="Centro de Notificaciones Web, Sonidos y Avisos"
+        >
+          <span>🔔</span>
+          <span>Notificaciones</span>
+          <span
+            v-if="notifUnreadCount > 0"
+            class="bg-rose-500 text-white font-mono text-[10px] px-1.5 py-0.5 rounded-full font-black animate-pulse"
+          >
+            {{ notifUnreadCount }}
+          </span>
+        </button>
+        <button
+          type="button"
+          @click="showBotImportModal = true"
+          class="bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 hover:text-white font-bold text-xs px-3.5 py-2.5 rounded-xl border border-emerald-500/40 transition flex items-center gap-1.5 cursor-pointer shadow"
+          title="Importar una solicitud, ticket o pedido directamente desde el link o código de Telegram"
+        >
+          <span>📥</span>
+          <span>Importar del Bot</span>
         </button>
         <button 
           type="button" 
@@ -7996,9 +8219,18 @@ const deletePackageItem = (pkgId) => {
 
           <!-- Filtro de Solicitudes y Botón de Recarga -->
           <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              @click="showBotImportModal = true"
+              class="bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 hover:text-white border border-emerald-500/40 px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow transition-all"
+              title="Pegar enlace o código de solicitud recibido en Telegram Bot"
+            >
+              <span>📥</span>
+              <span>Importar del Bot</span>
+            </button>
             <button 
               type="button" 
-              @click="adminStore.syncFromCloud()" 
+              @click="adminStore.syncFromCloud(); checkCloudPermissionsHealth()" 
               class="bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow transition-all"
               title="Sincronizar solicitudes desde la nube Firebase"
             >
@@ -16114,6 +16346,7 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
       :initial-sub-tab="marketingInitialSubTab"
       @open-plaque="openAdminHubPlaque"
       @open-flyer="(payload) => { flyerInitialProduct = payload; showFlyerModal = true }"
+      @open-bot-import="showBotImportModal = true"
     />
 
     <!-- PESTAÑA: SISTEMA & BASE DE DATOS DEPURADA (PRODUCCIÓN LIMPIA) -->
@@ -19282,6 +19515,197 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
             class="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer"
           >
             Cerrar Bóveda
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: CENTRO DE NOTIFICACIONES DEL NAVEGADOR & AVISOS -->
+    <div v-if="showNotifCenterModal" class="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md">
+      <div class="bg-slate-900 border border-indigo-500/40 w-full max-w-2xl rounded-3xl p-5 sm:p-6 shadow-2xl space-y-5 max-h-[90vh] flex flex-col">
+        <div class="flex items-start justify-between gap-3 border-b border-slate-800 pb-4">
+          <div class="flex items-center gap-3">
+            <div class="w-11 h-11 rounded-2xl bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-2xl">
+              🔔
+            </div>
+            <div>
+              <h3 class="text-lg font-black text-white">Centro de Notificaciones en Navegador</h3>
+              <p class="text-xs text-slate-400">
+                Estado Sistema:
+                <strong :class="notifPermissionStatus === 'granted' ? 'text-emerald-400' : (notifPermissionStatus === 'denied' ? 'text-rose-400' : 'text-amber-300')">
+                  {{ notifPermissionStatus === 'granted' ? 'Permitido (Push Nativas Activas)' : (notifPermissionStatus === 'denied' ? 'Bloqueado en navegador' : 'Pendiente de activar') }}
+                </strong>
+                · Alertas Web / Sonido: <strong :class="(notifInAppActive || notifPrefs.soundEnabled || notifPermissionStatus === 'granted') ? 'text-sky-400' : 'text-slate-400'">{{ (notifInAppActive || notifPrefs.soundEnabled || notifPermissionStatus === 'granted') ? 'Activo' : 'Inactivo' }}</strong>
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            @click="showNotifCenterModal = false"
+            class="text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
+          >
+            ✕ Cerrar
+          </button>
+        </div>
+
+        <!-- Aviso si Firebase tiene permisos restringidos -->
+        <div v-if="cloudPermissionBlocked" class="bg-amber-950/40 border border-amber-500/40 rounded-2xl p-3.5 text-xs text-amber-200 space-y-1.5">
+          <div class="font-black text-amber-300">⚠️ Firebase Firestore respondió PERMISSION_DENIED (403)</div>
+          <p class="text-amber-100/90 leading-relaxed">
+            La sincronización entre pestañas locales y Telegram Bot funciona normal, pero para sincronizar solicitudes automáticamente entre distintos celulares/PCs publicá el archivo <code class="bg-black/40 px-1.5 py-0.5 rounded">firestore.rules</code> actualizado en tu Firebase Console (proyecto <code class="bg-black/40 px-1.5 py-0.5 rounded">streamepro-6f5a3</code>). Mientras tanto podés importar cualquier aviso del Bot en 1 clic.
+          </p>
+        </div>
+
+        <!-- Activación rápida + Prueba de sonidos -->
+        <div class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <button
+              v-if="notifPermissionStatus !== 'granted'"
+              type="button"
+              @click="handleEnableDesktopNotifications"
+              class="bg-gradient-to-r from-indigo-500 to-cyan-500 hover:from-indigo-400 hover:to-cyan-400 text-slate-950 font-black text-xs px-4 py-2 rounded-xl shadow cursor-pointer"
+            >
+              🔔 Activar Notificaciones Push en este Navegador
+            </button>
+            <div v-else class="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+              <span>✅</span>
+              <span>Push nativas habilitadas en este navegador</span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[11px] text-slate-400 font-bold mr-1">Probar tono:</span>
+              <button type="button" @click="handleTestNotifTone('applicant')" class="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 text-[11px] font-bold border border-amber-500/30 cursor-pointer">
+                🤝 Solicitud
+              </button>
+              <button type="button" @click="handleTestNotifTone('order')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 text-[11px] font-bold border border-emerald-500/30 cursor-pointer">
+                🛒 Pedido
+              </button>
+              <button type="button" @click="handleTestNotifTone('support')" class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[11px] font-bold border border-rose-500/30 cursor-pointer">
+                🆘 Soporte
+              </button>
+            </div>
+          </div>
+
+          <!-- Preferencias por canal -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800/80 text-xs">
+            <label class="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-xl border border-slate-800 cursor-pointer">
+              <input type="checkbox" :checked="notifPrefs.desktopEnabled" @change="handleToggleNotifPref('desktopEnabled')" class="accent-indigo-500" />
+              <span class="text-slate-200 font-semibold">Popup Escritorio</span>
+            </label>
+            <label class="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-xl border border-slate-800 cursor-pointer">
+              <input type="checkbox" :checked="notifPrefs.soundEnabled" @change="handleToggleNotifPref('soundEnabled')" class="accent-indigo-500" />
+              <span class="text-slate-200 font-semibold">Alerta Sonora</span>
+            </label>
+            <label class="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-xl border border-slate-800 cursor-pointer">
+              <input type="checkbox" :checked="notifPrefs.notifyApplications" @change="handleToggleNotifPref('notifyApplications')" class="accent-indigo-500" />
+              <span class="text-slate-200 font-semibold">Solicitudes</span>
+            </label>
+            <label class="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-xl border border-slate-800 cursor-pointer">
+              <input type="checkbox" :checked="notifPrefs.notifyOrders" @change="handleToggleNotifPref('notifyOrders')" class="accent-indigo-500" />
+              <span class="text-slate-200 font-semibold">Nuevos Pedidos</span>
+            </label>
+            <label class="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-xl border border-slate-800 cursor-pointer">
+              <input type="checkbox" :checked="notifPrefs.notifySupport" @change="handleToggleNotifPref('notifySupport')" class="accent-indigo-500" />
+              <span class="text-slate-200 font-semibold">Soporte / Consultas</span>
+            </label>
+            <label class="flex items-center gap-2 bg-slate-900 px-3 py-2 rounded-xl border border-slate-800 cursor-pointer">
+              <input type="checkbox" :checked="notifPrefs.muted" @change="handleToggleNotifPref('muted')" class="accent-rose-500" />
+              <span :class="notifPrefs.muted ? 'text-rose-400 font-black' : 'text-slate-300 font-semibold'">Silenciar Todo</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Historial de Notificaciones -->
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-bold text-slate-300">Historial Reciente ({{ notifFeed.length }}) · {{ notifUnreadCount }} sin leer</span>
+          <div class="flex items-center gap-2">
+            <button v-if="notifUnreadCount > 0" type="button" @click="markAllNotificationsRead()" class="text-sky-400 hover:text-sky-300 font-bold cursor-pointer">
+              ✓ Marcar todo leído
+            </button>
+            <button v-if="notifFeed.length > 0" type="button" @click="clearNotificationFeed()" class="text-slate-400 hover:text-rose-400 font-bold cursor-pointer">
+              🗑️ Limpiar
+            </button>
+          </div>
+        </div>
+
+        <div class="flex-1 overflow-y-auto space-y-2 pr-1">
+          <div v-if="notifFeed.length === 0" class="text-center py-8 text-slate-500 text-xs bg-slate-950/60 rounded-2xl border border-slate-800 border-dashed">
+            No hay notificaciones registradas todavía. Cuando ingrese una solicitud, ticket o pedido aparecerá aquí con alerta sonora.
+          </div>
+          <div
+            v-for="item in notifFeed"
+            :key="item.id"
+            @click="handleNotifItemClick(item)"
+            :class="[
+              'p-3 rounded-2xl border transition cursor-pointer flex items-start justify-between gap-3',
+              item.read ? 'bg-slate-950/50 border-slate-800/80 opacity-75 hover:opacity-100' : 'bg-indigo-950/25 border-indigo-500/40 hover:border-indigo-400'
+            ]"
+          >
+            <div class="flex items-start gap-2.5 min-w-0">
+              <span class="text-lg shrink-0">{{ item.icon || '🔔' }}</span>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <strong class="text-xs text-white truncate">{{ item.title }}</strong>
+                  <span v-if="!item.read" class="w-2 h-2 rounded-full bg-indigo-400 shrink-0"></span>
+                </div>
+                <p class="text-[11px] text-slate-300 leading-snug mt-0.5">{{ item.body }}</p>
+                <span class="text-[10px] font-mono text-slate-500 mt-1 block">
+                  {{ new Date(item.createdAt).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) }}
+                </span>
+              </div>
+            </div>
+            <span v-if="item.url" class="text-[11px] text-indigo-300 font-bold shrink-0 whitespace-nowrap">
+              Abrir →
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: IMPORTAR SOLICITUD / PEDIDO DESDE ENLACE O CÓDIGO DEL BOT DE TELEGRAM -->
+    <div v-if="showBotImportModal" class="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+      <div class="bg-slate-900 border border-emerald-500/40 w-full max-w-lg rounded-3xl p-6 shadow-2xl space-y-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h3 class="text-lg font-black text-white flex items-center gap-2">
+              <span>📥</span>
+              <span>Importar Solicitud desde Bot de Telegram</span>
+            </h3>
+            <p class="text-xs text-slate-400 mt-1">
+              Si un cliente o postulante envió su solicitud desde otro teléfono y la nube aún no sincronizó, pegá aquí el enlace completo (<code class="text-emerald-300">Importar en Panel →</code>) o el parámetro <code class="text-emerald-300">import_payload</code> de Telegram.
+            </p>
+          </div>
+          <button
+            type="button"
+            @click="showBotImportModal = false"
+            class="text-slate-400 hover:text-white bg-slate-800 px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+
+        <textarea
+          v-model="botImportInput"
+          rows="4"
+          placeholder="Pega aquí la URL https://streamepro.me/admin?tab=...&import_payload=... o el código del enlace recibido por Telegram"
+          class="w-full bg-slate-950 border border-slate-700 focus:border-emerald-400 rounded-2xl p-3 text-xs text-slate-100 font-mono outline-none resize-none"
+        ></textarea>
+
+        <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            @click="showBotImportModal = false"
+            class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            :disabled="isImportingFromBot"
+            @click="handleSubmitBotImport"
+            class="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shadow cursor-pointer disabled:opacity-50"
+          >
+            {{ isImportingFromBot ? 'Importando...' : '📥 Importar al Panel' }}
           </button>
         </div>
       </div>

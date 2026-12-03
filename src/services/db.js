@@ -275,6 +275,61 @@ export async function initSecureVaultV3() {
   return { ready: _vaultEncryptionReady }
 }
 
+export async function refreshVaultKeyFromStorage(key) {
+  if (!key || typeof window === 'undefined' || !window.localStorage) return null
+  if (key === 'ALL') {
+    await refreshAllVaultKeysFromStorage()
+    return null
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFIX + key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    let val = parsed
+    if (parsed && parsed.__v3vault === 1) {
+      if (!_vaultEncryptionReady) {
+        try {
+          const deviceKey = await getOrCreateDeviceVaultKey()
+          _vaultEncryptionReady = Boolean(deviceKey)
+        } catch {}
+      }
+      val = await decryptVaultJson(parsed)
+    }
+    const clean = sanitizeSecurityObject(val)
+    _vaultMemoryCache.set(key, cloneSafe(clean))
+    return cloneSafe(clean)
+  } catch (e) {
+    console.warn(`[Vault v3] Error refrescando clave ${key} desde storage:`, e)
+    return null
+  }
+}
+
+export async function refreshAllVaultKeysFromStorage() {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  const hotKeys = [
+    DB_KEYS.RESELLER_APPLICATIONS,
+    DB_KEYS.DISCOUNT_APPLICATIONS,
+    DB_KEYS.DISCOUNT_USERS,
+    DB_KEYS.SUPPORT_TICKETS,
+    DB_KEYS.ORDERS,
+    DB_KEYS.PHYSICAL_ORDERS,
+    DB_KEYS.REGISTERED_USERS,
+    DB_KEYS.RESELLERS,
+    DB_KEYS.RESELLER_ALERTS,
+    DB_KEYS.RENEWAL_REQUESTS,
+    DB_KEYS.GIFT_CARDS,
+    DB_KEYS.GIVEAWAYS,
+    DB_KEYS.GIVEAWAY_ENTRIES,
+    DB_KEYS.PRICING_CATALOG,
+    DB_KEYS.PACKAGES,
+    DB_KEYS.STORE_SETTINGS,
+    DB_KEYS.PROMO_CODES
+  ]
+  for (const k of hotKeys) {
+    await refreshVaultKeyFromStorage(k)
+  }
+}
+
 export function loadDb(key, defaultValue) {
   try {
     if (_vaultMemoryCache.has(key)) {
@@ -335,11 +390,17 @@ export function saveDb(key, value) {
     _vaultMemoryCache.set(key, cloneSafe(clean))
     let ok = true
     if (SENSITIVE_VAULT_KEYS.has(key)) {
-      queueEncryptedPersist(key, clean)
+      queueEncryptedPersist(key, clean).then((persisted) => {
+        if (persisted !== false) {
+          broadcastDbChange(key)
+        }
+      })
     } else {
       ok = writeStorageRaw(STORAGE_PREFIX + key, JSON.stringify(clean))
+      if (ok) {
+        broadcastDbChange(key)
+      }
     }
-    broadcastDbChange(key)
     return ok
   } catch (e) {
     console.error(`[Vault v3] Error al guardar ${key}:`, e)

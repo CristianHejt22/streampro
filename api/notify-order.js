@@ -1,4 +1,3 @@
-import https from 'https'
 import {
   applyApiSecurityHeaders,
   checkRateLimit,
@@ -17,39 +16,24 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;')
 }
 
-function sendTelegramMessage(token, chatId, text) {
-  return new Promise((resolve, reject) => {
-    const postData = JSON.stringify({
+async function sendTelegramMessage(token, chatId, text) {
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
       chat_id: chatId,
-      text: text,
+      text,
       parse_mode: 'HTML',
       disable_web_page_preview: true
-    })
-
-    const req = https.request({
-      hostname: 'api.telegram.org',
-      path: `/bot${token}/sendMessage`,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(postData)
-      }
-    }, res => {
-      let data = ''
-      res.on('data', chunk => data += chunk)
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(data))
-        } catch {
-          resolve({ raw: data })
-        }
-      })
-    })
-
-    req.on('error', reject)
-    req.write(postData)
-    req.end()
+    }),
+    signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(9000) : undefined
   })
+  const raw = await res.text()
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return { ok: false, raw, status: res.status }
+  }
 }
 
 function parseDataUrl(dataUrl) {
@@ -260,11 +244,42 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Comprobante no válido o corrupto' })
     }
 
+    // Helper para link de importación directa 1-clic hacia Panel Admin (respaldo offline / cross-device)
+    const encodeAdminImportLink = (tabName, kind, recordObj) => {
+      try {
+        const jsonStr = JSON.stringify({ v: 1, kind, data: recordObj })
+        const b64u = Buffer.from(jsonStr, 'utf8')
+          .toString('base64')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/g, '')
+        if (b64u.length > 1600) {
+          return `https://streamepro.me/admin?tab=${encodeURIComponent(tabName)}`
+        }
+        return `https://streamepro.me/admin?tab=${encodeURIComponent(tabName)}&import_payload=${b64u}`
+      } catch {
+        return `https://streamepro.me/admin?tab=${encodeURIComponent(tabName)}`
+      }
+    }
+
     // Notificación de nueva postulación de revendedor
     if (body.applicant) {
       const app = body.applicant
       const cleanCustomerPhone = String(app.whatsapp || '').replace(/[^0-9]/g, '')
       const waLink = cleanCustomerPhone ? `https://wa.me/${cleanCustomerPhone}` : null
+      const adminImportUrl = encodeAdminImportLink('resellers', 'reseller_application', {
+        id: app.id,
+        fullName: app.fullName,
+        whatsapp: app.whatsapp,
+        email: app.email,
+        city: app.city,
+        storeName: app.storeName,
+        experience: app.experience,
+        notes: app.notes,
+        status: app.status || 'pending',
+        submittedAt: app.submittedAt,
+        submittedDate: app.submittedDate
+      })
 
       const applicantMessage = 
         `🤝 <b>¡NUEVA SOLICITUD DE REVENDEDOR EN STREAMEPRO!</b> 🚀\n\n` +
@@ -276,10 +291,105 @@ export default async function handler(req, res) {
         `🏪 <b>Nombre de Emprendimiento:</b> ${escapeHtml(app.storeName || 'A definir')}\n` +
         `💼 <b>Experiencia:</b> ${escapeHtml(app.experience || 'No especificada')}\n` +
         (app.notes ? `📝 <b>Notas:</b> <i>"${escapeHtml(app.notes)}"</i>\n` : '') +
-        `\n🔗 <b>Revisar y Aprobar en Panel:</b> https://streamepro.me/admin`
+        `\n⚡ <a href="${adminImportUrl}">Importar y Revisar en Panel Admin →</a>`
 
       const telegramRes = await sendTelegramMessage(token, chatId, applicantMessage)
-      return res.status(200).json({ success: true, telegramRes })
+      if (telegramRes && telegramRes.ok === false) {
+        console.error('[Telegram] Fallo enviando applicant:', telegramRes.description || telegramRes)
+        return res.status(502).json({
+          success: false,
+          error: telegramRes.description || 'Telegram rechazó el mensaje de postulante',
+          telegramRes
+        })
+      }
+      return res.status(200).json({ success: Boolean(telegramRes?.ok), telegramRes })
+    }
+
+    // Notificación de nueva solicitud de Usuario con Descuento / Embajador
+    if (body.discountApplicant) {
+      const dApp = body.discountApplicant
+      const cleanPhone = String(dApp.phone || dApp.whatsapp || '').replace(/[^0-9]/g, '')
+      const waLink = cleanPhone ? `https://wa.me/${cleanPhone}` : null
+      const adminImportUrl = encodeAdminImportLink('marketing', 'discount_application', {
+        id: dApp.id,
+        name: dApp.name,
+        phone: dApp.phone,
+        email: dApp.email,
+        preferredCode: dApp.preferredCode,
+        channel: dApp.channel,
+        audience: dApp.audience,
+        message: dApp.message,
+        status: dApp.status || 'pending',
+        createdAt: dApp.createdAt
+      })
+
+      const dAppMessage =
+        `🏷️ <b>¡NUEVA SOLICITUD DE USUARIO DESCUENTO!</b> 📣\n\n` +
+        `📋 <b>ID Solicitud:</b> <code>${escapeHtml(dApp.id || 'DAPP')}</code>\n` +
+        `👤 <b>Nombre:</b> ${escapeHtml(dApp.name || 'Sin nombre')}\n` +
+        `📱 <b>WhatsApp:</b> ${waLink ? `<a href="${waLink}">${escapeHtml(dApp.phone)}</a>` : escapeHtml(dApp.phone || 'Sin WhatsApp')}\n` +
+        `🔖 <b>Código Solicitado:</b> <code>${escapeHtml(dApp.preferredCode || 'PROMO')}</code>\n` +
+        `📺 <b>Canal / Red:</b> ${escapeHtml(dApp.channel || 'WhatsApp')}\n` +
+        (dApp.audience ? `👥 <b>Audiencia:</b> ${escapeHtml(dApp.audience)}\n` : '') +
+        (dApp.email ? `✉️ <b>Email:</b> ${escapeHtml(dApp.email)}\n` : '') +
+        (dApp.message ? `📝 <b>Mensaje:</b> <i>"${escapeHtml(dApp.message)}"</i>\n` : '') +
+        `\n⚡ <a href="${adminImportUrl}">Importar y Aprobar en Marketing Hub →</a>`
+
+      const telegramRes = await sendTelegramMessage(token, chatId, dAppMessage)
+      if (telegramRes && telegramRes.ok === false) {
+        return res.status(502).json({
+          success: false,
+          error: telegramRes.description || 'Telegram rechazó el mensaje de Usuario Descuento',
+          telegramRes
+        })
+      }
+      return res.status(200).json({ success: Boolean(telegramRes?.ok), telegramRes })
+    }
+
+    // Notificación de Tickets de Soporte / Hogar Netflix / Consultas Manuales de Juegos
+    if (body.supportTicket) {
+      const tck = body.supportTicket
+      const cleanPhone = String(tck.phone || '').replace(/[^0-9]/g, '')
+      const waLink = cleanPhone ? `https://wa.me/${cleanPhone}` : null
+      const adminImportUrl = encodeAdminImportLink('orders', 'support_ticket', {
+        id: tck.id,
+        type: tck.type,
+        sourceRole: tck.sourceRole,
+        orderId: tck.orderId,
+        clientNumber: tck.clientNumber,
+        clientName: tck.clientName,
+        phone: tck.phone,
+        category: tck.category,
+        subject: tck.subject,
+        requestedGame: tck.requestedGame,
+        requestedPlatform: tck.requestedPlatform,
+        requestedLicense: tck.requestedLicense,
+        message: tck.message,
+        resellerId: tck.resellerId,
+        status: tck.status || 'Pendiente',
+        createdAt: tck.createdAt,
+        dateLabel: tck.dateLabel
+      })
+
+      const tckMsg =
+        `🆘 <b>¡NUEVO TICKET / CONSULTA EN STREAMEPRO!</b>\n\n` +
+        `🆔 <b>ID:</b> <code>${escapeHtml(tck.id || 'TCK')}</code> (${escapeHtml(tck.category || tck.type || 'soporte')})\n` +
+        `👤 <b>Cliente:</b> ${escapeHtml(tck.clientName || 'Cliente')} (<code>${escapeHtml(tck.clientNumber || 'CLI')}</code>)\n` +
+        (tck.phone ? `📱 <b>WhatsApp:</b> ${waLink ? `<a href="${waLink}">${escapeHtml(tck.phone)}</a>` : escapeHtml(tck.phone)}\n` : '') +
+        `📌 <b>Asunto:</b> ${escapeHtml(tck.subject || 'Soporte')}\n` +
+        (tck.requestedGame ? `🎮 <b>Juego:</b> ${escapeHtml(tck.requestedGame)} (${escapeHtml(tck.requestedPlatform || 'PS4/PS5')})\n` : '') +
+        (tck.message ? `💬 <b>Detalle:</b> <i>"${escapeHtml(String(tck.message).slice(0, 500))}"</i>\n` : '') +
+        `\n⚡ <a href="${adminImportUrl}">Ver / Importar en Panel Admin →</a>`
+
+      const telegramRes = await sendTelegramMessage(token, chatId, tckMsg)
+      if (telegramRes && telegramRes.ok === false) {
+        return res.status(502).json({
+          success: false,
+          error: telegramRes.description || 'Telegram rechazó el mensaje de soporte',
+          telegramRes
+        })
+      }
+      return res.status(200).json({ success: Boolean(telegramRes?.ok), telegramRes })
     }
 
     // Mensaje de texto libre / alerta personalizada
@@ -327,6 +437,24 @@ export default async function handler(req, res) {
       )
     }
 
+    const orderImportUrl = encodeAdminImportLink('orders', 'order', {
+      id: ord.id || body.orderId || ord.clientNumber,
+      clientNumber: ord.clientNumber || ord.id,
+      customerName: ord.customerName,
+      customerPhone: ord.customerPhone,
+      orderType: ord.orderType || (ord.isPhysical ? 'physical' : 'streaming'),
+      isPhysical: Boolean(ord.isPhysical),
+      platform: ord.platform || ord.items?.[0]?.platform || ord.items?.[0]?.name || 'StreamePro',
+      items: Array.isArray(ord.items) ? ord.items.slice(0, 6) : [],
+      total: ord.total,
+      clientPrice: ord.clientPrice || ord.total,
+      paymentMethod: ord.paymentMethod || 'Transferencia Bancaria',
+      shippingAddress: ord.shippingAddress || '',
+      resellerId: ord.reseller?.id || ord.resellerId || 'DIRECT',
+      resellerName: ord.reseller?.name || '',
+      status: 'Pending Payment'
+    })
+
     const message = 
       `🚨 <b>¡NUEVO PEDIDO RECIBIDO EN STREAMEPRO!</b> 🚀\n\n` +
       `📋 <b>N° de Pedido:</b> <code>${escapeHtml(ord.clientNumber || ord.id || 'S/N')}</code>\n` +
@@ -338,7 +466,7 @@ export default async function handler(req, res) {
       (hasReceiptAttached ? `🧾 <b>Comprobante de Pago:</b> ☁️ <i>Adjunto abajo en Telegram</i>\n\n` : `\n`) +
       `🛒 <b>Productos Solicitados:</b>\n${itemsText || '• Sin detalle'}\n` +
       (ord.shippingAddress ? `\n📦 <b>Dirección de Envío:</b> ${escapeHtml(ord.shippingAddress)}\n` : '') +
-      `\n🔗 <b>Panel de Gestión:</b> https://streamepro.me/admin`
+      `\n⚡ <a href="${orderImportUrl}">Ver / Importar en Panel Admin →</a>`
 
     const telegramRes = await sendTelegramMessage(token, chatId, message)
     let receiptRes = null

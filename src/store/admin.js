@@ -13,8 +13,12 @@ import {
   recordSecurityAuditEvent,
   getVaultSecurityStatus,
   purgeLegacyPlaintextKeys,
-  flushVaultWrites
+  flushVaultWrites,
+  refreshVaultKeyFromStorage,
+  refreshAllVaultKeysFromStorage
 } from '../services/db'
+import { sendLocalNotification } from '../services/notifications'
+import { sendNotifyGateway, decodeAdminImportPayload } from '../services/notifyGateway'
 import {
   hashPasswordPbkdf2,
   verifyPasswordPbkdf2,
@@ -101,6 +105,85 @@ export function invalidateGamingCache() {
   _cachedGamingKey = ''
   _cachedGamingSummaryResult = null
   _cachedGamingSummaryKey = ''
+}
+
+const _notifiedIncomingIds = new Set()
+
+function _isRecentIsoOrEmpty(ts, maxAgeMs = 86400000) {
+  if (!ts) return true
+  const parsed = Date.parse(String(ts))
+  if (!Number.isFinite(parsed)) return true
+  return Date.now() - parsed <= maxAgeMs
+}
+
+function notifyIncomingAdminItem(kind, item, { allowStale = false } = {}) {
+  if (!item || typeof item !== 'object') return false
+  const id = String(item.id || '').trim()
+  const key = `${kind}:${id || item.submittedDate || item.createdAt || ''}`
+  if (id && _notifiedIncomingIds.has(key)) return false
+  if (!allowStale && !_isRecentIsoOrEmpty(item.submittedDate || item.createdAt, 86400000)) return false
+  if (id) _notifiedIncomingIds.add(key)
+
+  if (kind === 'reseller_application') {
+    const name = item.fullName || 'Nuevo Postulante'
+    const store = item.storeName ? ` • ${item.storeName}` : ''
+    return sendLocalNotification('🤝 Nueva Solicitud de Revendedor', {
+      body: `${name}${store} (${item.whatsapp || 'WhatsApp pendiente'}). Tocá para revisar en el panel.`,
+      tag: `spro-app-${id || Date.now()}`,
+      feedId: id ? `app-${id}` : '',
+      category: 'applicant',
+      tone: 'applicant',
+      url: '/admin?tab=resellers'
+    })
+  }
+  if (kind === 'discount_application') {
+    const name = item.name || 'Nuevo Postulante'
+    const code = item.preferredCode || 'PROMO'
+    return sendLocalNotification('🎟️ Solicitud Usuario Descuento', {
+      body: `${name} pidió código "${code}" (${item.phone || 'WhatsApp'}). Revisar en Marketing Hub.`,
+      tag: `spro-dapp-${id || Date.now()}`,
+      feedId: id ? `dapp-${id}` : '',
+      category: 'applicant',
+      tone: 'applicant',
+      url: '/admin?tab=marketing&subtab=discount_users'
+    })
+  }
+  if (kind === 'support_ticket') {
+    const isGameReq = item.type === 'game_request'
+    const title = isGameReq ? '🎮 Consulta Manual de Juego' : '🆘 Nuevo Reporte de Soporte'
+    return sendLocalNotification(title, {
+      body: `${item.clientName || 'Cliente'}: ${item.subject || item.requestedGame || 'Soporte Técnico'}`.slice(0, 140),
+      tag: `spro-tck-${id || Date.now()}`,
+      feedId: id ? `tck-${id}` : '',
+      category: 'support',
+      tone: 'support',
+      url: '/admin?tab=orders'
+    })
+  }
+  if (kind === 'order') {
+    const plat = item.gameTitle || item.platform || item.itemsSummary || 'Pedido'
+    const total = Number(item.clientPrice || item.totalAmount || item.total || 0)
+    return sendLocalNotification(`🛒 Nuevo Pedido #${item.id || item.clientNumber || ''}`, {
+      body: `${item.customerName || 'Cliente'} • ${plat}${total ? ` ($${total.toLocaleString('es-AR')})` : ''}`,
+      tag: `spro-ord-${id || Date.now()}`,
+      feedId: id ? `ord-${id}` : '',
+      category: 'order',
+      tone: 'order',
+      url: item.orderType === 'gaming' ? '/admin?tab=orders&sub=gaming' : '/admin?tab=orders'
+    })
+  }
+  if (kind === 'physical_order') {
+    const total = Number(item.totalAmount || item.total || 0)
+    return sendLocalNotification(`📦 Nuevo Pedido Físico #${item.id || ''}`, {
+      body: `${item.customerName || 'Cliente'}${total ? ` ($${total.toLocaleString('es-AR')})` : ''}`,
+      tag: `spro-pord-${id || Date.now()}`,
+      feedId: id ? `pord-${id}` : '',
+      category: 'order',
+      tone: 'order',
+      url: '/admin?tab=orders&sub=physical'
+    })
+  }
+  return false
 }
 
 export const isPackageOrder = (o) => {
@@ -2718,6 +2801,7 @@ export const useAdminStore = defineStore('admin', {
           if (idx === -1) {
             this.orders.unshift(rem)
             updated = true
+            notifyIncomingAdminItem('order', rem)
           } else {
             const loc = this.orders[idx]
             const changed = loc.status !== rem.status ||
@@ -2745,6 +2829,9 @@ export const useAdminStore = defineStore('admin', {
           if (idx === -1) {
             this.supportTickets.unshift(rem)
             updated = true
+            if (rem.status !== 'Resuelto') {
+              notifyIncomingAdminItem('support_ticket', rem)
+            }
           } else if (this.supportTickets[idx].status !== rem.status || this.supportTickets[idx].updatedAt !== rem.updatedAt) {
             this.supportTickets[idx] = { ...this.supportTickets[idx], ...rem }
             updated = true
@@ -2764,6 +2851,7 @@ export const useAdminStore = defineStore('admin', {
           if (idx === -1) {
             this.physicalOrders.unshift(rem)
             updated = true
+            notifyIncomingAdminItem('physical_order', rem)
           } else if (this.physicalOrders[idx].status !== rem.status) {
             this.physicalOrders[idx] = { ...this.physicalOrders[idx], ...rem }
             updated = true
@@ -2807,6 +2895,9 @@ export const useAdminStore = defineStore('admin', {
           if (idx === -1) {
             this.resellerApplications.unshift(rem)
             updated = true
+            if (rem.status === 'pending') {
+              notifyIncomingAdminItem('reseller_application', rem)
+            }
           } else if (this.resellerApplications[idx].status !== rem.status || this.resellerApplications[idx].createdResellerId !== rem.createdResellerId) {
             this.resellerApplications[idx] = { ...this.resellerApplications[idx], ...rem }
             updated = true
@@ -3098,8 +3189,14 @@ export const useAdminStore = defineStore('admin', {
     },
 
     // Recargar claves individuales desde localStorage al recibir evento de broadcast o storage entre pestañas
-    reloadKeyFromStorage(key) {
+    async reloadKeyFromStorage(key) {
       if (!key) return
+      if (key === 'ALL') {
+        await this.reloadAllFromStorage()
+        return
+      }
+      await refreshVaultKeyFromStorage(key)
+
       if (key === DB_KEYS.PRICING_CATALOG) {
         const loaded = loadDb(DB_KEYS.PRICING_CATALOG, null)
         if (loaded) this.pricingCatalog = loaded
@@ -3115,6 +3212,88 @@ export const useAdminStore = defineStore('admin', {
       } else if (key === DB_KEYS.RESELLERS) {
         const loaded = loadDb(DB_KEYS.RESELLERS, null)
         if (Array.isArray(loaded)) this.resellers = loaded
+      } else if (key === DB_KEYS.RESELLER_APPLICATIONS) {
+        const prevIds = new Set((this.resellerApplications || []).map(a => a.id))
+        const loaded = loadDb(DB_KEYS.RESELLER_APPLICATIONS, null)
+        if (Array.isArray(loaded)) {
+          this.resellerApplications = loaded
+          loaded.forEach(app => {
+            if (app && !prevIds.has(app.id) && app.status === 'pending') {
+              notifyIncomingAdminItem('reseller_application', app)
+            }
+          })
+        }
+      } else if (key === DB_KEYS.DISCOUNT_APPLICATIONS) {
+        const prevIds = new Set((this.discountApplications || []).map(a => a.id))
+        const loaded = loadDb(DB_KEYS.DISCOUNT_APPLICATIONS, null)
+        if (Array.isArray(loaded)) {
+          this.discountApplications = loaded
+          loaded.forEach(app => {
+            if (app && !prevIds.has(app.id) && app.status === 'pending') {
+              notifyIncomingAdminItem('discount_application', app)
+            }
+          })
+        }
+      } else if (key === DB_KEYS.DISCOUNT_USERS) {
+        const loaded = loadDb(DB_KEYS.DISCOUNT_USERS, null)
+        if (Array.isArray(loaded)) this.discountUsers = loaded
+      } else if (key === DB_KEYS.DISCOUNT_CREDITS_LOG) {
+        const loaded = loadDb(DB_KEYS.DISCOUNT_CREDITS_LOG, null)
+        if (Array.isArray(loaded)) this.discountCreditsLog = loaded
+      } else if (key === DB_KEYS.SUPPORT_TICKETS) {
+        const prevIds = new Set((this.supportTickets || []).map(t => t.id))
+        const loaded = loadDb(DB_KEYS.SUPPORT_TICKETS, null)
+        if (Array.isArray(loaded)) {
+          this.supportTickets = loaded
+          loaded.forEach(tck => {
+            if (tck && !prevIds.has(tck.id) && tck.status !== 'Resuelto') {
+              notifyIncomingAdminItem('support_ticket', tck)
+            }
+          })
+        }
+      } else if (key === DB_KEYS.ORDERS) {
+        const prevIds = new Set((this.orders || []).map(o => o.id))
+        const loaded = loadDb(DB_KEYS.ORDERS, null)
+        if (Array.isArray(loaded)) {
+          this.orders = loaded
+          loaded.forEach(ord => {
+            if (ord && !prevIds.has(ord.id)) {
+              notifyIncomingAdminItem('order', ord)
+            }
+          })
+        }
+      } else if (key === DB_KEYS.PHYSICAL_ORDERS) {
+        const prevIds = new Set((this.physicalOrders || []).map(o => o.id))
+        const loaded = loadDb(DB_KEYS.PHYSICAL_ORDERS, null)
+        if (Array.isArray(loaded)) {
+          this.physicalOrders = loaded
+          loaded.forEach(ord => {
+            if (ord && !prevIds.has(ord.id)) {
+              notifyIncomingAdminItem('physical_order', ord)
+            }
+          })
+        }
+      } else if (key === DB_KEYS.REGISTERED_USERS) {
+        const loaded = loadDb(DB_KEYS.REGISTERED_USERS, null)
+        if (Array.isArray(loaded)) this.registeredUsers = loaded
+      } else if (key === DB_KEYS.RESELLER_ALERTS) {
+        const loaded = loadDb(DB_KEYS.RESELLER_ALERTS, null)
+        if (Array.isArray(loaded)) this.resellerAlerts = loaded
+      } else if (key === DB_KEYS.RENEWAL_REQUESTS) {
+        const loaded = loadDb(DB_KEYS.RENEWAL_REQUESTS, null)
+        if (Array.isArray(loaded)) this.renewalRequests = loaded
+      } else if (key === DB_KEYS.GIFT_CARDS) {
+        const loaded = loadDb(DB_KEYS.GIFT_CARDS, null)
+        if (Array.isArray(loaded)) this.giftCards = loaded
+      } else if (key === DB_KEYS.GIVEAWAYS) {
+        const loaded = loadDb(DB_KEYS.GIVEAWAYS, null)
+        if (Array.isArray(loaded)) this.giveaways = loaded
+      } else if (key === DB_KEYS.GIVEAWAY_ENTRIES) {
+        const loaded = loadDb(DB_KEYS.GIVEAWAY_ENTRIES, null)
+        if (Array.isArray(loaded)) this.giveawayEntries = loaded
+      } else if (key === DB_KEYS.MARKETING_CAMPAIGN) {
+        const loaded = loadDb(DB_KEYS.MARKETING_CAMPAIGN, null)
+        if (loaded && typeof loaded === 'object') this.marketingCampaign = sanitizePostBlackFridayCampaign(loaded)
       } else if (key === DB_KEYS.STORE_SETTINGS) {
         const stored = loadDb(DB_KEYS.STORE_SETTINGS, null)
         if (stored) {
@@ -3138,12 +3317,11 @@ export const useAdminStore = defineStore('admin', {
       } else if (key === DB_KEYS.PROVIDER_BANK_ACCOUNTS) {
         const loaded = loadDb(DB_KEYS.PROVIDER_BANK_ACCOUNTS, null)
         if (Array.isArray(loaded)) this.providerBankAccounts = loaded
-      } else if (key === 'ALL') {
-        this.reloadAllFromStorage()
       }
     },
 
-    reloadAllFromStorage() {
+    async reloadAllFromStorage() {
+      await refreshAllVaultKeysFromStorage()
       const cat = loadDb(DB_KEYS.PRICING_CATALOG, null)
       if (cat) this.pricingCatalog = cat
       const pkgs = loadDb(DB_KEYS.PACKAGES, null)
@@ -3152,6 +3330,26 @@ export const useAdminStore = defineStore('admin', {
       if (Array.isArray(phys)) this.physicalProducts = phys
       const res = loadDb(DB_KEYS.RESELLERS, null)
       if (Array.isArray(res)) this.resellers = res
+      const apps = loadDb(DB_KEYS.RESELLER_APPLICATIONS, null)
+      if (Array.isArray(apps)) this.resellerApplications = apps
+      const dApps = loadDb(DB_KEYS.DISCOUNT_APPLICATIONS, null)
+      if (Array.isArray(dApps)) this.discountApplications = dApps
+      const dUsers = loadDb(DB_KEYS.DISCOUNT_USERS, null)
+      if (Array.isArray(dUsers)) this.discountUsers = dUsers
+      const tcks = loadDb(DB_KEYS.SUPPORT_TICKETS, null)
+      if (Array.isArray(tcks)) this.supportTickets = tcks
+      const ords = loadDb(DB_KEYS.ORDERS, null)
+      if (Array.isArray(ords)) this.orders = ords
+      const pOrds = loadDb(DB_KEYS.PHYSICAL_ORDERS, null)
+      if (Array.isArray(pOrds)) this.physicalOrders = pOrds
+      const regUsers = loadDb(DB_KEYS.REGISTERED_USERS, null)
+      if (Array.isArray(regUsers)) this.registeredUsers = regUsers
+      const alerts = loadDb(DB_KEYS.RESELLER_ALERTS, null)
+      if (Array.isArray(alerts)) this.resellerAlerts = alerts
+      const renews = loadDb(DB_KEYS.RENEWAL_REQUESTS, null)
+      if (Array.isArray(renews)) this.renewalRequests = renews
+      const cards = loadDb(DB_KEYS.GIFT_CARDS, null)
+      if (Array.isArray(cards)) this.giftCards = cards
       const banks = loadDb(DB_KEYS.PROVIDER_BANK_ACCOUNTS, null)
       if (Array.isArray(banks)) this.providerBankAccounts = banks
       const bankInfo = loadDb(DB_KEYS.PROVIDER_BANK, null)
@@ -3211,9 +3409,15 @@ export const useAdminStore = defineStore('admin', {
           this.persist(DB_KEYS.DISCOUNT_USERS)
         }
         if (hub.discountAppsById && typeof hub.discountAppsById === 'object') {
+          const prevIds = new Set((this.discountApplications || []).map(a => a.id))
           const apps = Object.values(hub.discountAppsById).filter(Boolean)
           this.discountApplications = apps.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
           this.persist(DB_KEYS.DISCOUNT_APPLICATIONS)
+          apps.forEach(app => {
+            if (app && !prevIds.has(app.id) && app.status === 'pending') {
+              notifyIncomingAdminItem('discount_application', app)
+            }
+          })
         }
         if (hub.giveawaysById && typeof hub.giveawaysById === 'object') {
           const gList = Object.values(hub.giveawaysById).filter(Boolean)
@@ -5751,22 +5955,30 @@ export const useAdminStore = defineStore('admin', {
       this.persist(DB_KEYS.RESELLER_APPLICATIONS)
 
       // Guardar en la nube Firebase Firestore en tiempo real para que llegue al panel de inmediato
+      let cloudSaved = false
       try {
-        await saveResellerApplicationToFirebase(newApp)
+        cloudSaved = await saveResellerApplicationToFirebase(newApp)
       } catch (err) {
         console.warn('Fallo guardado Firebase de postulante:', err)
       }
 
-      // Notificar al bot de Telegram en tiempo real vía gateway seguro (usa env vars del servidor)
-      if (typeof window !== 'undefined' && window.fetch) {
-        fetch('/api/notify-order', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ applicant: newApp })
-        }).catch(err => console.warn('Aviso Telegram de nuevo postulante:', err))
+      // Notificar al bot de Telegram en tiempo real vía gateway resiliente (local o fallback streamepro.me)
+      const tgRes = await sendNotifyGateway({ applicant: newApp })
+      if (!tgRes.success) {
+        console.warn('Aviso Telegram de nuevo postulante no entregado:', tgRes.error)
       }
 
-      return { success: true, application: newApp }
+      // Registrar en Centro de Notificaciones & aviso en navegador
+      notifyIncomingAdminItem('reseller_application', newApp, { allowStale: true })
+
+      return {
+        success: true,
+        application: newApp,
+        cloudSaved: Boolean(cloudSaved),
+        telegramDelivered: Boolean(tgRes.success),
+        telegramVia: tgRes.via || '',
+        telegramError: tgRes.error || ''
+      }
     },
 
     ensureResellerFromApplication(app) {
@@ -7204,6 +7416,13 @@ export const useAdminStore = defineStore('admin', {
       this.discountApplications.unshift(appEntry)
       this.persist(DB_KEYS.DISCOUNT_APPLICATIONS)
       saveMarketingHubPatchToFirebase({ discountAppsById: { [appEntry.id]: appEntry } }).catch(() => {})
+
+      // Notificar al bot de Telegram (gateway local o fallback producción) y al Centro de Notificaciones
+      sendNotifyGateway({ discountApplicant: appEntry }).catch(err => {
+        console.warn('Aviso Telegram solicitud descuento:', err)
+      })
+      notifyIncomingAdminItem('discount_application', appEntry, { allowStale: true })
+
       return { success: true, application: appEntry }
     },
 
@@ -7991,6 +8210,12 @@ export const useAdminStore = defineStore('admin', {
       this.persist(DB_KEYS.SUPPORT_TICKETS)
       saveSupportTicketToFirebase(ticket).catch(() => {})
 
+      // Enviar alerta al Bot de Telegram y registrar notificación en navegador
+      sendNotifyGateway({ supportTicket: ticket }).catch(err => {
+        console.warn('Aviso Telegram ticket de soporte:', err)
+      })
+      notifyIncomingAdminItem('support_ticket', ticket, { allowStale: true })
+
       if (sourceRole !== 'reseller' && resellerId && resellerId !== 'DIRECT') {
         const isGameReq = ticket.type === 'game_request'
         this.sendAlertToReseller({
@@ -8024,6 +8249,95 @@ export const useAdminStore = defineStore('admin', {
         })
       }
       return { success: true, ticket: t }
+    },
+
+    importIncomingRecordFromBot(rawInput = '') {
+      const parsed = decodeAdminImportPayload(rawInput)
+      if (!parsed || !parsed.kind || !parsed.data || typeof parsed.data !== 'object') {
+        return { error: 'Enlace o código de importación inválido o corrupto.' }
+      }
+      const { kind, data } = parsed
+
+      if (kind === 'reseller_application') {
+        if (!Array.isArray(this.resellerApplications)) this.resellerApplications = []
+        const exists = this.resellerApplications.find(a => a.id === data.id)
+        const record = {
+          status: 'pending',
+          createdResellerId: null,
+          ...data
+        }
+        if (exists) {
+          Object.assign(exists, { ...record, ...exists })
+        } else {
+          this.resellerApplications.unshift(record)
+        }
+        this.persist(DB_KEYS.RESELLER_APPLICATIONS)
+        saveResellerApplicationToFirebase(record).catch(() => {})
+        notifyIncomingAdminItem('reseller_application', record, { allowStale: true })
+        return { success: true, kind, record: exists || record, alreadyExists: Boolean(exists), targetTab: 'resellers' }
+      }
+
+      if (kind === 'discount_application') {
+        if (!Array.isArray(this.discountApplications)) this.discountApplications = []
+        const exists = this.discountApplications.find(a => a.id === data.id)
+        const record = {
+          status: 'pending',
+          acceptedTerms: true,
+          ...data
+        }
+        if (exists) {
+          Object.assign(exists, { ...record, ...exists })
+        } else {
+          this.discountApplications.unshift(record)
+        }
+        this.persist(DB_KEYS.DISCOUNT_APPLICATIONS)
+        saveMarketingHubPatchToFirebase({ discountAppsById: { [record.id]: record } }).catch(() => {})
+        notifyIncomingAdminItem('discount_application', record, { allowStale: true })
+        return { success: true, kind, record: exists || record, alreadyExists: Boolean(exists), targetTab: 'marketing', targetSubTab: 'discount_users' }
+      }
+
+      if (kind === 'support_ticket') {
+        if (!Array.isArray(this.supportTickets)) this.supportTickets = []
+        const exists = this.supportTickets.find(t => t.id === data.id)
+        const record = {
+          status: 'Pendiente',
+          adminReply: '',
+          ...data
+        }
+        if (exists) {
+          Object.assign(exists, { ...record, ...exists })
+        } else {
+          this.supportTickets.unshift(record)
+        }
+        this.persist(DB_KEYS.SUPPORT_TICKETS)
+        saveSupportTicketToFirebase(record).catch(() => {})
+        notifyIncomingAdminItem('support_ticket', record, { allowStale: true })
+        return { success: true, kind, record: exists || record, alreadyExists: Boolean(exists), targetTab: 'orders' }
+      }
+
+      if (kind === 'order') {
+        const isPhys = Boolean(data.isPhysical || data.orderType === 'physical')
+        const coll = isPhys ? this.physicalOrders : this.orders
+        const exists = coll.find(o => o.id === data.id || (data.clientNumber && o.clientNumber === data.clientNumber))
+        const firstItem = Array.isArray(data.items) && data.items[0] ? data.items[0] : {}
+        const record = {
+          status: 'Pending Payment',
+          clientPrice: Number(data.clientPrice || data.total || 0),
+          total: Number(data.total || data.clientPrice || 0),
+          platform: data.platform || firstItem.platform || firstItem.name || 'StreamePro',
+          customerNumber: data.clientNumber || data.id,
+          createdAt: data.createdAt || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          ...data
+        }
+        if (!exists) {
+          coll.unshift(record)
+          this.persist(isPhys ? DB_KEYS.PHYSICAL_ORDERS : DB_KEYS.ORDERS)
+        }
+        notifyIncomingAdminItem(isPhys ? 'physical_order' : 'order', record, { allowStale: true })
+        return { success: true, kind, record: exists || record, alreadyExists: Boolean(exists), targetTab: 'orders' }
+      }
+
+      return { error: `Tipo de registro no soportado: ${kind}` }
     },
 
     async loadFullGamingCatalog(force = false) {

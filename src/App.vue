@@ -82,8 +82,21 @@ const _handleStorageSync = (e) => {
   const cleanKey = e.key.replace(/^streampro_(?:vault_v3|prod_v2)_/, '')
   if (_syncDebounceTimer) clearTimeout(_syncDebounceTimer)
   _syncDebounceTimer = setTimeout(() => {
-    adminStore.reloadKeyFromStorage(cleanKey)
+    Promise.resolve(adminStore.reloadKeyFromStorage(cleanKey)).catch(() => {})
   }, 60)
+}
+
+const _handleNotificationNav = (e) => {
+  const targetUrl = String(e?.detail?.url || '').trim()
+  if (!targetUrl) return
+  try {
+    if (/^https?:\/\//i.test(targetUrl)) {
+      const parsed = new URL(targetUrl)
+      router.push(parsed.pathname + parsed.search + parsed.hash).catch(() => {})
+    } else {
+      router.push(targetUrl).catch(() => {})
+    }
+  } catch {}
 }
 
 onMounted(async () => {
@@ -106,6 +119,7 @@ onMounted(async () => {
     window.addEventListener('online', _handleOnline)
     window.addEventListener('offline', _handleOffline)
     window.addEventListener('scroll', handleScroll, { passive: true })
+    window.addEventListener('streamepro:navigate-notification', _handleNotificationNav)
   }
 
   // Sincronización en tiempo real protegida y con debounce entre pestañas (Vault v3 + legado)
@@ -113,7 +127,7 @@ onMounted(async () => {
     const handleSync = (key) => {
       if (_syncDebounceTimer) clearTimeout(_syncDebounceTimer)
       _syncDebounceTimer = setTimeout(() => {
-        adminStore.reloadKeyFromStorage(key)
+        Promise.resolve(adminStore.reloadKeyFromStorage(key)).catch(() => {})
       }, 60)
     }
 
@@ -135,6 +149,7 @@ onUnmounted(() => {
     window.removeEventListener('online', _handleOnline)
     window.removeEventListener('offline', _handleOffline)
     window.removeEventListener('storage', _handleStorageSync)
+    window.removeEventListener('streamepro:navigate-notification', _handleNotificationNav)
   }
   if (_appBc) {
     try { _appBc.close() } catch {}

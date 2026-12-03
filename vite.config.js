@@ -1,90 +1,112 @@
 // Limitar threads de Rayon/Rolldown para garantizar compilación estable y libre de errores de memoria en sistemas de 8GB
 process.env.RAYON_NUM_THREADS = process.env.RAYON_NUM_THREADS || '1'
 
-import { fileURLToPath, URL } from 'node:url'
+import { fileURLToPath, URL, pathToFileURL } from 'node:url'
+import path from 'node:path'
 
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 
+function attachApiMiddleware(server) {
+  const projectRoot = server?.config?.root || process.cwd()
+  const resolveProjectModuleUrl = (relPath) => pathToFileURL(path.resolve(projectRoot, relPath)).href
+
+  server.middlewares.use(async (req, res, next) => {
+    const url = req.url?.split('?')[0]
+
+    const makeFakeRes = () => ({
+      setHeader(k, v) { res.setHeader(k, v) },
+      status(code) { res.statusCode = code; return this },
+      json(data) {
+        if (!res.headersSent) res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify(data))
+      },
+      send(data) {
+        res.end(data)
+      },
+      end(data) { res.end(data) }
+    })
+
+    const readJsonBody = () => new Promise((resolve) => {
+      if (req.method === 'GET' || req.method === 'OPTIONS' || req.method === 'HEAD') {
+        resolve({})
+        return
+      }
+      let body = ''
+      req.on('data', chunk => { body += chunk })
+      req.on('end', () => {
+        try {
+          resolve(body ? JSON.parse(body) : {})
+        } catch {
+          resolve({})
+        }
+      })
+    })
+
+    if (url === '/api/sync-gaming') {
+      try {
+        const parsedUrl = new URL(req.url, 'http://localhost')
+        req.query = Object.fromEntries(parsedUrl.searchParams.entries())
+        const { default: handler } = await import(resolveProjectModuleUrl('api/sync-gaming.js'))
+        await handler(req, makeFakeRes())
+      } catch (e) {
+        res.statusCode = 500
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ error: e.message }))
+      }
+      return
+    }
+
+    if (url === '/api/sync-revende' || url === '/api/sync-tua') {
+      try {
+        const { syncPhysicalCatalog } = await import(resolveProjectModuleUrl('scripts/sync-catalog.js'))
+        const result = await syncPhysicalCatalog()
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify(result))
+      } catch (e) {
+        res.statusCode = 500
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ error: e.message }))
+      }
+      return
+    }
+
+    const simpleApiRoutes = {
+      '/api/notify-order': 'api/notify-order.js',
+      '/api/services': 'api/services.js',
+      '/api/order-lookup': 'api/order-lookup.js',
+      '/api/auth-session': 'api/auth-session.js',
+      '/api/create-preference': 'api/create-preference.js'
+    }
+
+    if (simpleApiRoutes[url]) {
+      try {
+        const parsedUrl = new URL(req.url, 'http://localhost')
+        req.query = Object.fromEntries(parsedUrl.searchParams.entries())
+        req.body = await readJsonBody()
+        const { default: handler } = await import(resolveProjectModuleUrl(simpleApiRoutes[url]))
+        await handler(req, makeFakeRes())
+      } catch (e) {
+        res.statusCode = 500
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ error: e.message }))
+      }
+      return
+    }
+
+    next()
+  })
+}
+
 function devApiPlugin() {
   return {
     name: 'dev-api-middleware',
     configureServer(server) {
-      server.middlewares.use(async (req, res, next) => {
-        const url = req.url?.split('?')[0]
-
-        if (url === '/api/sync-gaming') {
-          try {
-            const parsedUrl = new URL(req.url, 'http://localhost')
-            req.query = Object.fromEntries(parsedUrl.searchParams.entries())
-            const { default: handler } = await import('./api/sync-gaming.js')
-            const fakeRes = {
-              setHeader(k, v) { res.setHeader(k, v) },
-              status(code) { res.statusCode = code; return this },
-              json(data) {
-                res.setHeader('Content-Type', 'application/json')
-                res.end(JSON.stringify(data))
-              },
-              end(data) { res.end(data) }
-            }
-            await handler(req, fakeRes)
-          } catch (e) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ error: e.message }))
-          }
-          return
-        }
-
-        if (url === '/api/sync-revende' || url === '/api/sync-tua') {
-          try {
-            const { syncPhysicalCatalog } = await import('./scripts/sync-catalog.js')
-            const result = await syncPhysicalCatalog()
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify(result))
-          } catch (e) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ error: e.message }))
-          }
-          return
-        }
-
-        if (url === '/api/notify-order') {
-          try {
-            let body = ''
-            req.on('data', chunk => { body += chunk })
-            req.on('end', async () => {
-              try {
-                req.body = body ? JSON.parse(body) : {}
-                const { default: handler } = await import('./api/notify-order.js')
-                const fakeRes = {
-                  setHeader(k, v) { res.setHeader(k, v) },
-                  status(code) { res.statusCode = code; return this },
-                  json(data) {
-                    res.setHeader('Content-Type', 'application/json')
-                    res.end(JSON.stringify(data))
-                  },
-                  end(data) { res.end(data) }
-                }
-                await handler(req, fakeRes)
-              } catch (e) {
-                res.statusCode = 500
-                res.setHeader('Content-Type', 'application/json')
-                res.end(JSON.stringify({ error: e.message }))
-              }
-            })
-          } catch (e) {
-            res.statusCode = 500
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ error: e.message }))
-          }
-          return
-        }
-
-        next()
-      })
+      attachApiMiddleware(server)
+    },
+    configurePreviewServer(server) {
+      attachApiMiddleware(server)
     }
   }
 }

@@ -5,6 +5,7 @@ import { useCartStore } from '../store/cart'
 import { useAdminStore, PLATFORM_PLANS } from '../store/admin'
 import { useToastStore } from '../store/toast'
 import { sendLocalNotification } from '../services/notifications'
+import { sendNotifyGateway } from '../services/notifyGateway'
 import { saveReceipt, processReceiptFile } from '../services/receiptCloudStorage'
 import { getRememberedSession } from '../services/biometrics'
 import { TRUST_METRICS } from '../services/customerReviewsData'
@@ -3863,50 +3864,12 @@ const submitOrder = async () => {
   // 5. Si ya se generó la preferencia en Mercado Pago: notificar y redirigir
   if (precreatedMpData?.initPoint) {
     try {
-      await fetch('/api/notify-order', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          order: {
-            ...orderSnapshot,
-            id: prevNum,
-            clientNumber: prevNum,
-            paymentMethod: 'Mercado Pago (Checkout Pro - En Proceso)',
-            pin: clientForm.value.pin
-          },
-          orderId: prevNum,
-          clientNumber: prevNum,
-          digitalOrderIds: createdDigitalOrderIds,
-          receipt: hasUploadedReceipt ? {
-            fileName: receiptMeta.fileName,
-            fileType: receiptMeta.fileType,
-            fileSize: receiptMeta.fileSize,
-            dataUrl: receiptMeta.dataUrl
-          } : null
-        })
-      })
-    } catch (tgErr) {
-      console.warn('Telegram notify error:', tgErr)
-    }
-
-    cartStore.clearCart()
-    clearActivePromo()
-    showCheckoutModal.value = false
-    toast.add('⚡ Redirigiendo a la pasarela oficial de Mercado Pago...', 'info')
-    window.location.href = precreatedMpData.initPoint
-    return
-  }
-
-  // 5. Disparar y esperar notificación a Telegram (Transferencia Bancaria manual)
-  try {
-    await fetch('/api/notify-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      await sendNotifyGateway({
         order: {
           ...orderSnapshot,
           id: prevNum,
           clientNumber: prevNum,
+          paymentMethod: 'Mercado Pago (Checkout Pro - En Proceso)',
           pin: clientForm.value.pin
         },
         orderId: prevNum,
@@ -3919,6 +3882,44 @@ const submitOrder = async () => {
           dataUrl: receiptMeta.dataUrl
         } : null
       })
+    } catch (tgErr) {
+      console.warn('Telegram notify error:', tgErr)
+    }
+
+    sendLocalNotification(`⚡ Pedido MP #${prevNum} Generado`, {
+      body: `Checkout iniciado por $${Number(orderSnapshot.total || 0).toLocaleString('es-AR')} ARS.`,
+      tag: `streampro-order-${prevNum}`,
+      category: 'order',
+      tone: 'order',
+      url: '/admin?tab=orders'
+    })
+
+    cartStore.clearCart()
+    clearActivePromo()
+    showCheckoutModal.value = false
+    toast.add('⚡ Redirigiendo a la pasarela oficial de Mercado Pago...', 'info')
+    window.location.href = precreatedMpData.initPoint
+    return
+  }
+
+  // 5. Disparar y esperar notificación a Telegram (Transferencia Bancaria manual)
+  try {
+    await sendNotifyGateway({
+      order: {
+        ...orderSnapshot,
+        id: prevNum,
+        clientNumber: prevNum,
+        pin: clientForm.value.pin
+      },
+      orderId: prevNum,
+      clientNumber: prevNum,
+      digitalOrderIds: createdDigitalOrderIds,
+      receipt: hasUploadedReceipt ? {
+        fileName: receiptMeta.fileName,
+        fileType: receiptMeta.fileType,
+        fileSize: receiptMeta.fileSize,
+        dataUrl: receiptMeta.dataUrl
+      } : null
     })
   } catch (err) {
     console.warn('Telegram notify error:', err)
@@ -3937,7 +3938,10 @@ const submitOrder = async () => {
   sendLocalNotification(`🎉 Pedido #${prevNum} Registrado Directamente`, {
     body: `Tu pedido por ${orderSnapshot.total.toLocaleString()} ARS fue enviado a los paneles de atención. Tiempo de entrega: 60 a 90 min.`,
     icon: '/pwa-192x192.png',
-    tag: `streampro-order-${prevNum}`
+    tag: `streampro-order-${prevNum}`,
+    category: 'order',
+    tone: 'order',
+    url: '/admin?tab=orders'
   })
 
   const savedProfile = JSON.parse(localStorage.getItem('streampro_user_profile') || '{}')

@@ -16,7 +16,7 @@ const props = defineProps({
     default: ''
   }
 })
-const emit = defineEmits(['openPlaque', 'openFlyer'])
+const emit = defineEmits(['openPlaque', 'openFlyer', 'openBotImport'])
 const adminStore = useAdminStore()
 const toast = useToastStore()
 
@@ -1290,9 +1290,21 @@ const clearClicksHistory = () => {
     <!-- ============================================================== -->
     <div v-if="subTab === 'discount_users'" class="space-y-6">
       <!-- Postulaciones Pendientes -->
-      <div v-if="adminStore.pendingDiscountApplications.length > 0" class="bg-amber-950/20 border border-amber-500/40 rounded-3xl p-5 space-y-3">
-        <h3 class="text-sm font-black text-amber-300">📩 Postulaciones Pendientes de Usuarios Descuento ({{ adminStore.pendingDiscountApplications.length }})</h3>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div class="bg-amber-950/20 border border-amber-500/40 rounded-3xl p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-black text-amber-300">📩 Postulaciones Pendientes de Usuarios Descuento ({{ adminStore.pendingDiscountApplications.length }})</h3>
+          <button
+            type="button"
+            @click="$emit('openBotImport')"
+            class="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/40 text-[11px] font-black transition cursor-pointer"
+          >
+            📥 Importar desde Bot / Enlace
+          </button>
+        </div>
+        <div v-if="adminStore.pendingDiscountApplications.length === 0" class="text-xs text-slate-400 py-2">
+          No hay solicitudes pendientes ahora. Si te llegó una notificación por Telegram desde otro celular, usa <strong>Importar desde Bot / Enlace</strong>.
+        </div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div v-for="app in adminStore.pendingDiscountApplications" :key="app.id" class="bg-slate-950/90 border border-slate-800 rounded-2xl p-4 space-y-2 text-xs">
             <div class="flex justify-between items-start">
               <div>

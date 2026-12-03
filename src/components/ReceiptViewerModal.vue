@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { getReceipt, deleteReceipt, saveReceipt, processReceiptFile } from '../services/receiptCloudStorage'
+import { sendNotifyGateway } from '../services/notifyGateway'
 import { useToastStore } from '../store/toast'
 
 const props = defineProps({
@@ -101,34 +102,29 @@ const sendReceiptToTelegram = async () => {
   try {
     const candidateIds = getCandidateIds()
     const primaryId = props.order?.id || receiptData.value.orderId || candidateIds[0] || 'S/N'
-    const res = await fetch('/api/notify-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sendReceiptOnly: true,
+    const gw = await sendNotifyGateway({
+      sendReceiptOnly: true,
+      orderId: primaryId,
+      clientNumber: props.order?.clientNumber || props.order?.customerNumber || primaryId,
+      digitalOrderIds: candidateIds,
+      customerName: props.order?.customerName || receiptData.value.customerName,
+      customerPhone: props.order?.customerPhone || receiptData.value.customerPhone,
+      amount: props.order?.clientPrice || props.order?.totalAmount || receiptData.value.amount || 0,
+      receipt: {
         orderId: primaryId,
-        clientNumber: props.order?.clientNumber || props.order?.customerNumber || primaryId,
-        digitalOrderIds: candidateIds,
+        fileName: receiptData.value.fileName,
+        fileType: receiptData.value.fileType,
+        fileSize: receiptData.value.fileSize,
+        dataUrl: receiptData.value.dataUrl,
         customerName: props.order?.customerName || receiptData.value.customerName,
         customerPhone: props.order?.customerPhone || receiptData.value.customerPhone,
-        amount: props.order?.clientPrice || props.order?.totalAmount || receiptData.value.amount || 0,
-        receipt: {
-          orderId: primaryId,
-          fileName: receiptData.value.fileName,
-          fileType: receiptData.value.fileType,
-          fileSize: receiptData.value.fileSize,
-          dataUrl: receiptData.value.dataUrl,
-          customerName: props.order?.customerName || receiptData.value.customerName,
-          customerPhone: props.order?.customerPhone || receiptData.value.customerPhone,
-          amount: props.order?.clientPrice || props.order?.totalAmount || receiptData.value.amount || 0
-        }
-      })
+        amount: props.order?.clientPrice || props.order?.totalAmount || receiptData.value.amount || 0
+      }
     })
-    const data = await res.json()
-    if (res.ok && data.success) {
+    if (gw.success) {
       toast.add('🚀 ¡Comprobante enviado al Bot de Telegram exitosamente!', 'success')
     } else {
-      throw new Error(data.error || 'Error al conectar con Telegram')
+      throw new Error(gw.error || 'Error al conectar con Telegram')
     }
   } catch (err) {
     console.error('Error enviando comprobante a Telegram:', err)
