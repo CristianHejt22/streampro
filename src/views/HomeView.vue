@@ -3944,7 +3944,13 @@ const submitOrder = async () => {
     url: '/admin?tab=orders'
   })
 
-  const savedProfile = JSON.parse(localStorage.getItem('streampro_user_profile') || '{}')
+  let savedProfile = {}
+  try {
+    const rawSaved = localStorage.getItem('streampro_user_profile')
+    savedProfile = rawSaved ? (JSON.parse(rawSaved) || {}) : {}
+  } catch {
+    savedProfile = {}
+  }
   clientForm.value = {
     clientNumber: savedProfile.clientNumber || `CLI-${Math.floor(1000 + Math.random() * 9000)}`,
     fullName: savedProfile.name || '',

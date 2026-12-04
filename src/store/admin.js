@@ -86,12 +86,15 @@ import {
   fetchMarketingHubFromFirebase,
   listenToMarketingHub,
   fetchGiveawayEntriesFromFirebase,
-  listenToGiveawayEntries
+  listenToGiveawayEntries,
+  isFirestorePermissionBlocked,
+  resetFirestorePermissionBackoff
 } from '../services/firebase'
 
 let _marketingHubListenersStarted = false
 let _cloudSyncStarted = false
 let _storeSettingsSyncStarted = false
+let _storeSettingsSyncPromise = null
 let _resellersListenerStarted = false
 let _loadedBaseGamingData = null
 let _gamingCatalogPromise = null
@@ -2632,11 +2635,20 @@ export const useAdminStore = defineStore('admin', {
     },
 
     // Sincronización completa directa desde la nube Firebase
-    async syncFromCloud() {
+    async syncFromCloud(force = false) {
+      if (force) {
+        resetFirestorePermissionBackoff()
+      }
+      if (isFirestorePermissionBlocked()) {
+        return { success: false, permissionBlocked: true, error: 'Firestore requiere publicar reglas (403 PERMISSION_DENIED).' }
+      }
       initFirebase(this.firebaseConfig)
       try {
-        const [remoteStreaming, remotePhysical, remoteUsers, remoteApps, remoteResellers] = await Promise.all([
-          fetchLatestOrdersFromFirebase(),
+        const remoteStreaming = await fetchLatestOrdersFromFirebase()
+        if (isFirestorePermissionBlocked()) {
+          return { success: false, permissionBlocked: true, error: 'Firestore requiere publicar reglas (403 PERMISSION_DENIED).' }
+        }
+        const [remotePhysical, remoteUsers, remoteApps, remoteResellers] = await Promise.all([
           fetchLatestPhysicalOrdersFromFirebase(),
           fetchRegisteredUsersFromFirebase(),
           fetchLatestResellerApplicationsFromFirebase(),
@@ -2780,16 +2792,16 @@ export const useAdminStore = defineStore('admin', {
     },
 
     // Inicialización y escucha en tiempo real de Firebase
-    initCloudSync() {
+    async initCloudSync() {
       initFirebase(this.firebaseConfig)
 
       // Sincronización en tiempo real de visibilidad de tienda
-      this.initStoreSettingsSync().catch(() => {})
+      await this.initStoreSettingsSync().catch(() => {})
 
-      // Carga inicial directa de la nube
-      this.syncFromCloud().catch(() => {})
+      // Carga inicial directa de la nube (aborta listeners si Firestore está en 403)
+      await this.syncFromCloud().catch(() => {})
 
-      if (_cloudSyncStarted) return
+      if (_cloudSyncStarted || isFirestorePermissionBlocked()) return
       _cloudSyncStarted = true
 
       // Escucha en tiempo real de pedidos de Streaming y Videojuegos
@@ -3029,163 +3041,176 @@ export const useAdminStore = defineStore('admin', {
     },
 
     // Sincronización en la nube de la visibilidad y configuración de tienda para clientes y admin
-    async initStoreSettingsSync() {
-      initFirebase(this.firebaseConfig)
-
-      const applyCloudSettings = (cloudSettings) => {
-        if (!cloudSettings) return
-        let marginChanged = false
-        if (typeof cloudSettings.isStoreVisible === 'boolean') {
-          this.isStoreVisible = cloudSettings.isStoreVisible
-        }
-        if (typeof cloudSettings.isPhysicalStoreVisible === 'boolean') {
-          this.isPhysicalStoreVisible = cloudSettings.isPhysicalStoreVisible
-        }
-        if (typeof cloudSettings.gamingStoreMarginPercent === 'number' && cloudSettings.gamingStoreMarginPercent !== this.gamingStoreMarginPercent) {
-          this.gamingStoreMarginPercent = cloudSettings.gamingStoreMarginPercent
-          marginChanged = true
-        }
-        if (typeof cloudSettings.gamingResellerCommissionPercent === 'number' && cloudSettings.gamingResellerCommissionPercent !== this.gamingResellerCommissionPercent) {
-          this.gamingResellerCommissionPercent = cloudSettings.gamingResellerCommissionPercent
-          marginChanged = true
-        }
-        if (typeof cloudSettings.gamingMinResellerProfit === 'number' && cloudSettings.gamingMinResellerProfit !== this.gamingMinResellerProfit) {
-          this.gamingMinResellerProfit = cloudSettings.gamingMinResellerProfit
-          marginChanged = true
-        }
-        if (cloudSettings.pricingCatalog && typeof cloudSettings.pricingCatalog === 'object' && Object.keys(cloudSettings.pricingCatalog).length > 0) {
-          const merged = sanitizePricingCatalog({ ...this.pricingCatalog, ...cloudSettings.pricingCatalog })
-          if (JSON.stringify(this.pricingCatalog) !== JSON.stringify(merged)) {
-            this.pricingCatalog = merged
-            saveDb(DB_KEYS.PRICING_CATALOG, this.pricingCatalog)
-          }
-        }
-        if (Array.isArray(cloudSettings.packages) && cloudSettings.packages.length > 0) {
-          const updatedPackages = cloudSettings.packages.map(cloudPkg => {
-            const localPkg = (this.packages || []).find(p => p.id === cloudPkg.id)
-            if (localPkg && localPkg.isManualPrice) {
-              return localPkg
-            }
-            if (cloudPkg.isManualPrice) {
-              return cloudPkg
-            }
-            return calculatePackageFromCatalog(cloudPkg, this.pricingCatalog)
-          })
-          if (JSON.stringify(this.packages) !== JSON.stringify(updatedPackages)) {
-            this.packages = updatedPackages
-            saveDb(DB_KEYS.PACKAGES, this.packages)
-          }
-        }
-        if (Array.isArray(cloudSettings.gamingProviderSites) && cloudSettings.gamingProviderSites.length > 0) {
-          const localList = Array.isArray(this.gamingProviderSites) ? this.gamingProviderSites : []
-          const mergedByKey = new Map()
-          cloudSettings.gamingProviderSites.forEach(cs => {
-            if (cs && cs.key) mergedByKey.set(cs.key, cs)
-          })
-          localList.forEach(ls => {
-            if (!ls || !ls.key) return
-            const existing = mergedByKey.get(ls.key)
-            if (!existing) {
-              mergedByKey.set(ls.key, ls)
-            } else {
-              const localTs = Number(ls.updatedAt || 0)
-              const cloudTs = Number(existing.updatedAt || 0)
-              mergedByKey.set(ls.key, localTs >= cloudTs ? { ...existing, ...ls } : { ...ls, ...existing })
-            }
-          })
-          this.gamingProviderSites = Array.from(mergedByKey.values())
-          this.ensureGamingProviderSitesLoaded()
-          saveDb(DB_KEYS.GAMING_PROVIDER_SITES, this.gamingProviderSites)
-          marginChanged = true
-        }
-        if (cloudSettings.gamingOverrides && typeof cloudSettings.gamingOverrides === 'object') {
-          saveDb(DB_KEYS.GAMING_OVERRIDES, cloudSettings.gamingOverrides)
-          if (this.isGamingCatalogLoaded && Array.isArray(_loadedBaseGamingData) && _loadedBaseGamingData.length > 0) {
-            this.gamingProducts = buildMergedGamingCatalog(_loadedBaseGamingData)
-            this.totalCatalogGamingCount = this.gamingProducts.length
-          }
-          marginChanged = true
-        }
-        if (marginChanged) {
-          this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
-          invalidateGamingCache()
-        }
-        if (Array.isArray(cloudSettings.promoCodes)) {
-          this.promoCodes = cloudSettings.promoCodes
-          saveDb(DB_KEYS.PROMO_CODES, this.promoCodes)
-        }
-        if (cloudSettings.providerBankInfo && typeof cloudSettings.providerBankInfo === 'object') {
-          this.providerBankInfo = { ...this.providerBankInfo, ...cloudSettings.providerBankInfo }
-          saveDb(DB_KEYS.PROVIDER_BANK, this.providerBankInfo)
-        }
-        if (Array.isArray(cloudSettings.providerBankAccounts) && cloudSettings.providerBankAccounts.length > 0) {
-          this.providerBankAccounts = cloudSettings.providerBankAccounts
-          saveDb(DB_KEYS.PROVIDER_BANK_ACCOUNTS, this.providerBankAccounts)
-        }
-        if (Array.isArray(cloudSettings.physicalOverrides) && cloudSettings.physicalOverrides.length > 0) {
-          let physChanged = false
-          const list = [...(this.physicalProducts || [])]
-          cloudSettings.physicalOverrides.forEach(ov => {
-            const idx = list.findIndex(p => String(p.id).trim() === String(ov.id).trim())
-            if (idx !== -1) {
-              list[idx] = { ...list[idx], ...ov }
-              physChanged = true
-            } else {
-              list.unshift(ov)
-              physChanged = true
-            }
-          })
-          if (physChanged) {
-            this.physicalProducts = list
-            saveDb(DB_KEYS.PHYSICAL_PRODUCTS, this.physicalProducts)
-          }
-        }
-        saveDb(DB_KEYS.STORE_SETTINGS, {
-          isStoreVisible: this.isStoreVisible,
-          isPhysicalStoreVisible: this.isPhysicalStoreVisible,
-          gamingStoreMarginPercent: this.gamingStoreMarginPercent,
-          gamingResellerCommissionPercent: this.gamingResellerCommissionPercent,
-          gamingMinResellerProfit: this.gamingMinResellerProfit
-        })
+    async initStoreSettingsSync(force = false) {
+      if (_storeSettingsSyncPromise && !force) {
+        return _storeSettingsSyncPromise
+      }
+      if (force) {
+        resetFirestorePermissionBackoff()
       }
 
-      // Carga inicial directa desde Firestore
-      try {
-        const cloudSettings = await fetchStoreSettingsFromFirebase()
-        applyCloudSettings(cloudSettings)
-      } catch (e) {}
+      const run = async () => {
+        initFirebase(this.firebaseConfig)
 
-      if (!_storeSettingsSyncStarted) {
-        _storeSettingsSyncStarted = true
-        // Escucha en tiempo real de cambios en la configuración (activa/desactiva para todos en vivo)
-        listenToStoreSettings((cloudSettings) => {
+        const applyCloudSettings = (cloudSettings) => {
+          if (!cloudSettings) return
+          let marginChanged = false
+          if (typeof cloudSettings.isStoreVisible === 'boolean') {
+            this.isStoreVisible = cloudSettings.isStoreVisible
+          }
+          if (typeof cloudSettings.isPhysicalStoreVisible === 'boolean') {
+            this.isPhysicalStoreVisible = cloudSettings.isPhysicalStoreVisible
+          }
+          if (typeof cloudSettings.gamingStoreMarginPercent === 'number' && cloudSettings.gamingStoreMarginPercent !== this.gamingStoreMarginPercent) {
+            this.gamingStoreMarginPercent = cloudSettings.gamingStoreMarginPercent
+            marginChanged = true
+          }
+          if (typeof cloudSettings.gamingResellerCommissionPercent === 'number' && cloudSettings.gamingResellerCommissionPercent !== this.gamingResellerCommissionPercent) {
+            this.gamingResellerCommissionPercent = cloudSettings.gamingResellerCommissionPercent
+            marginChanged = true
+          }
+          if (typeof cloudSettings.gamingMinResellerProfit === 'number' && cloudSettings.gamingMinResellerProfit !== this.gamingMinResellerProfit) {
+            this.gamingMinResellerProfit = cloudSettings.gamingMinResellerProfit
+            marginChanged = true
+          }
+          if (cloudSettings.pricingCatalog && typeof cloudSettings.pricingCatalog === 'object' && Object.keys(cloudSettings.pricingCatalog).length > 0) {
+            const merged = sanitizePricingCatalog({ ...this.pricingCatalog, ...cloudSettings.pricingCatalog })
+            if (JSON.stringify(this.pricingCatalog) !== JSON.stringify(merged)) {
+              this.pricingCatalog = merged
+              saveDb(DB_KEYS.PRICING_CATALOG, this.pricingCatalog)
+            }
+          }
+          if (Array.isArray(cloudSettings.packages) && cloudSettings.packages.length > 0) {
+            const updatedPackages = cloudSettings.packages.map(cloudPkg => {
+              const localPkg = (this.packages || []).find(p => p.id === cloudPkg.id)
+              if (localPkg && localPkg.isManualPrice) {
+                return localPkg
+              }
+              if (cloudPkg.isManualPrice) {
+                return cloudPkg
+              }
+              return calculatePackageFromCatalog(cloudPkg, this.pricingCatalog)
+            })
+            if (JSON.stringify(this.packages) !== JSON.stringify(updatedPackages)) {
+              this.packages = updatedPackages
+              saveDb(DB_KEYS.PACKAGES, this.packages)
+            }
+          }
+          if (Array.isArray(cloudSettings.gamingProviderSites) && cloudSettings.gamingProviderSites.length > 0) {
+            const localList = Array.isArray(this.gamingProviderSites) ? this.gamingProviderSites : []
+            const mergedByKey = new Map()
+            cloudSettings.gamingProviderSites.forEach(cs => {
+              if (cs && cs.key) mergedByKey.set(cs.key, cs)
+            })
+            localList.forEach(ls => {
+              if (!ls || !ls.key) return
+              const existing = mergedByKey.get(ls.key)
+              if (!existing) {
+                mergedByKey.set(ls.key, ls)
+              } else {
+                const localTs = Number(ls.updatedAt || 0)
+                const cloudTs = Number(existing.updatedAt || 0)
+                mergedByKey.set(ls.key, localTs >= cloudTs ? { ...existing, ...ls } : { ...ls, ...existing })
+              }
+            })
+            this.gamingProviderSites = Array.from(mergedByKey.values())
+            this.ensureGamingProviderSitesLoaded()
+            saveDb(DB_KEYS.GAMING_PROVIDER_SITES, this.gamingProviderSites)
+            marginChanged = true
+          }
+          if (cloudSettings.gamingOverrides && typeof cloudSettings.gamingOverrides === 'object') {
+            saveDb(DB_KEYS.GAMING_OVERRIDES, cloudSettings.gamingOverrides)
+            if (this.isGamingCatalogLoaded && Array.isArray(_loadedBaseGamingData) && _loadedBaseGamingData.length > 0) {
+              this.gamingProducts = buildMergedGamingCatalog(_loadedBaseGamingData)
+              this.totalCatalogGamingCount = this.gamingProducts.length
+            }
+            marginChanged = true
+          }
+          if (marginChanged) {
+            this._gamingCatalogVersion = (this._gamingCatalogVersion || 0) + 1
+            invalidateGamingCache()
+          }
+          if (Array.isArray(cloudSettings.promoCodes)) {
+            this.promoCodes = cloudSettings.promoCodes
+            saveDb(DB_KEYS.PROMO_CODES, this.promoCodes)
+          }
+          if (cloudSettings.providerBankInfo && typeof cloudSettings.providerBankInfo === 'object') {
+            this.providerBankInfo = { ...this.providerBankInfo, ...cloudSettings.providerBankInfo }
+            saveDb(DB_KEYS.PROVIDER_BANK, this.providerBankInfo)
+          }
+          if (Array.isArray(cloudSettings.providerBankAccounts) && cloudSettings.providerBankAccounts.length > 0) {
+            this.providerBankAccounts = cloudSettings.providerBankAccounts
+            saveDb(DB_KEYS.PROVIDER_BANK_ACCOUNTS, this.providerBankAccounts)
+          }
+          if (Array.isArray(cloudSettings.physicalOverrides) && cloudSettings.physicalOverrides.length > 0) {
+            let physChanged = false
+            const list = [...(this.physicalProducts || [])]
+            cloudSettings.physicalOverrides.forEach(ov => {
+              const idx = list.findIndex(p => String(p.id).trim() === String(ov.id).trim())
+              if (idx !== -1) {
+                list[idx] = { ...list[idx], ...ov }
+                physChanged = true
+              } else {
+                list.unshift(ov)
+                physChanged = true
+              }
+            })
+            if (physChanged) {
+              this.physicalProducts = list
+              saveDb(DB_KEYS.PHYSICAL_PRODUCTS, this.physicalProducts)
+            }
+          }
+          saveDb(DB_KEYS.STORE_SETTINGS, {
+            isStoreVisible: this.isStoreVisible,
+            isPhysicalStoreVisible: this.isPhysicalStoreVisible,
+            gamingStoreMarginPercent: this.gamingStoreMarginPercent,
+            gamingResellerCommissionPercent: this.gamingResellerCommissionPercent,
+            gamingMinResellerProfit: this.gamingMinResellerProfit
+          })
+        }
+
+        // Carga inicial directa desde Firestore (deduplicada entre vistas)
+        try {
+          const cloudSettings = await fetchStoreSettingsFromFirebase()
           applyCloudSettings(cloudSettings)
-        })
-      }
+        } catch (e) {}
 
-      // Escucha en tiempo real de Revendedores Oficiales para que cualquier cliente / slug resuelva en vivo
-      if (!_resellersListenerStarted) {
-        _resellersListenerStarted = true
-        listenToResellers((remoteResellers) => {
-          if (!remoteResellers || remoteResellers.length === 0) return
-          let updated = false
-          remoteResellers.forEach(rem => {
-            const idx = this.resellers.findIndex(r => r.id === rem.id)
-            if (idx === -1) {
-              this.resellers.push(rem)
-              updated = true
-            } else {
-              this.resellers[idx] = { ...this.resellers[idx], ...rem }
-              updated = true
-            }
-          })
-          if (updated) {
-            this.persist(DB_KEYS.RESELLERS)
+        // Si Firestore devolvió permission-denied, no disparar listeners 403 en cadena
+        if (!isFirestorePermissionBlocked()) {
+          if (!_storeSettingsSyncStarted) {
+            _storeSettingsSyncStarted = true
+            listenToStoreSettings((cloudSettings) => {
+              applyCloudSettings(cloudSettings)
+            })
           }
-        })
+
+          if (!_resellersListenerStarted) {
+            _resellersListenerStarted = true
+            listenToResellers((remoteResellers) => {
+              if (!remoteResellers || remoteResellers.length === 0) return
+              let updated = false
+              remoteResellers.forEach(rem => {
+                const idx = this.resellers.findIndex(r => r.id === rem.id)
+                if (idx === -1) {
+                  this.resellers.push(rem)
+                  updated = true
+                } else {
+                  this.resellers[idx] = { ...this.resellers[idx], ...rem }
+                  updated = true
+                }
+              })
+              if (updated) {
+                this.persist(DB_KEYS.RESELLERS)
+              }
+            })
+          }
+        }
+
+        await this.initMarketingHubSync().catch(() => {})
       }
 
-      this.initMarketingHubSync().catch(() => {})
+      _storeSettingsSyncPromise = run().catch(() => {})
+      return _storeSettingsSyncPromise
     },
 
     // Recargar claves individuales desde localStorage al recibir evento de broadcast o storage entre pestañas

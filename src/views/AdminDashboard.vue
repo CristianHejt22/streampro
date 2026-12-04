@@ -29,7 +29,7 @@ import {
   flushVaultWrites
 } from '../services/db'
 import { getDatabaseHealthStatus, applyPristineDatabase } from '../services/cleanDatabaseSeed'
-import { testFirebaseConnection } from '../services/firebase'
+import { testFirebaseConnection, resetFirestorePermissionBackoff } from '../services/firebase'
 import { parseGamingTextList, matchGamingListWithCatalog, smartSearchGamingMatch, resolveOfficialGameImage } from '../services/gamingListParser'
 import { matchesGamingCategoryFilter, resolveNormalizedGamingTaxonomy } from '../services/gamingTaxonomy'
 import { parseComboDevices, formatComboDevicesLabel, normalizeComboOptions, generateDefaultComboOptions } from '../services/officialCombosData'
@@ -3975,22 +3975,27 @@ const testMercadoPagoConnection = async () => {
     const res = await fetch('/api/create-preference', {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(adminStore.adminSessionToken ? { Authorization: `Bearer ${adminStore.adminSessionToken}` } : {})
+      },
       body: JSON.stringify({
         customAccessToken: token,
         orderId: `TEST-${Date.now().toString().slice(-4)}`,
+        origin: typeof window !== 'undefined' ? window.location.origin : 'https://streamepro.me',
         items: [
           {
             id: 'test-1',
             title: 'Verificación de Integración Mercado Pago',
             quantity: 1,
-            unitPrice: 100
+            price: 500,
+            unitPrice: 500
           }
         ]
       })
     })
-    const data = await res.json()
-    if (data.success && data.initPoint) {
+    const data = await res.json().catch(() => ({}))
+    if (res.ok && data.success && data.initPoint) {
       toast.add('¡Conexión exitosa con Mercado Pago! La pasarela está lista para cobrar.', 'success')
     } else {
       toast.add(`Error de Mercado Pago: ${data.error || 'Token inválido o permisos insuficientes'}`, 'error')
@@ -4220,7 +4225,8 @@ const testFirebaseConnectionHandler = async () => {
   }
   isTestingFirebase.value = true
   try {
-    const res = await testFirebaseConnection(firebaseForm.value)
+    const res = await testFirebaseConnection(firebaseForm.value, { force: true })
+    cloudPermissionBlocked.value = !res.success && /permission|insufficient/i.test(String(res?.message || ''))
     if (res.success) {
       toast.add('¡Conexión exitosa con Firebase Firestore!', 'success')
     } else {
@@ -4914,7 +4920,9 @@ const isSyncingCloud = ref(false)
 const manualCloudSync = async () => {
   isSyncingCloud.value = true
   try {
-    const res = await adminStore.syncFromCloud()
+    resetFirestorePermissionBackoff()
+    const res = await adminStore.syncFromCloud(true)
+    checkCloudPermissionsHealth()
     if (res.success) {
       toast.add(`¡Nube Sincronizada! ${res.streamingCount} órdenes streaming, ${res.physicalCount} físicas.`, 'success')
     } else {
@@ -8230,7 +8238,7 @@ const deletePackageItem = (pkgId) => {
             </button>
             <button 
               type="button" 
-              @click="adminStore.syncFromCloud(); checkCloudPermissionsHealth()" 
+              @click="adminStore.syncFromCloud(true); checkCloudPermissionsHealth()" 
               class="bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow transition-all"
               title="Sincronizar solicitudes desde la nube Firebase"
             >

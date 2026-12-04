@@ -479,7 +479,17 @@ export async function validateCheckoutItemsSecurity(items, req, orderId = '', op
   const isAdminSession = Boolean(extractAdminSession(req))
   const isTestOrder = String(orderId || '').startsWith('TEST-')
   if (isTestOrder && isAdminSession) {
-    return { valid: true, sanitizedItems: items }
+    return {
+      valid: true,
+      sanitizedItems: items.map((item, idx) => ({
+        id: String(item?.id || `TEST-${idx + 1}`).slice(0, 80),
+        title: String(item?.title || item?.name || 'Verificación StreamePro').slice(0, 140),
+        description: String(item?.description || 'Prueba de Integración Admin').slice(0, 200),
+        quantity: Math.max(1, parseInt(item?.quantity ?? 1, 10) || 1),
+        unit_price: Math.max(1, Math.round(Number(item?.unit_price ?? item?.unitPrice ?? item?.price ?? 100))),
+        currency_id: 'ARS'
+      }))
+    }
   }
 
   const cloudSettings = await getAuthoritativeCatalog()

@@ -6515,7 +6515,7 @@ function initFromProps() {
       } else if (pickedComboId.value) {
         onComboChange()
       } else {
-        loadArtwork(defaultProductCoverUrl.value || '/flyers/combo-promo-story.jpg')
+        loadArtwork(defaultProductCoverUrl.value || '/flyers/template-story-streamepro.jpg')
       }
     } else if (p.prizeTitle || p.ticketsCount !== undefined) {
       selectedMode.value = 'giveaway'

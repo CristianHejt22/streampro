@@ -88,6 +88,31 @@ export function sanitizePayload(data, stripSensitive = true) {
 let dbInstance = null
 let currentApp = null
 
+const PERMISSION_DENIED_COOLDOWN_MS = 180000
+let _firestorePermissionDeniedAt = 0
+
+function isPermissionDeniedError(err) {
+  const code = String(err?.code || '').toLowerCase()
+  const msg = String(err?.message || '').toLowerCase()
+  return code.includes('permission-denied') || msg.includes('missing or insufficient permissions') || /\b403\b/.test(msg)
+}
+
+function markFirestorePermissionDenied(err) {
+  if (isPermissionDeniedError(err)) {
+    _firestorePermissionDeniedAt = Date.now()
+    return true
+  }
+  return false
+}
+
+export function isFirestorePermissionBlocked() {
+  return _firestorePermissionDeniedAt > 0 && (Date.now() - _firestorePermissionDeniedAt) < PERMISSION_DENIED_COOLDOWN_MS
+}
+
+export function resetFirestorePermissionBackoff() {
+  _firestorePermissionDeniedAt = 0
+}
+
 /**
  * Inicializa o re-inicializa Firebase con la configuración provista u oficial
  */
@@ -202,17 +227,12 @@ export async function saveUserToFirebase(userData) {
   }
 }
 
-/**
- * Consulta directa y única de todas las órdenes de streaming
- */
-export async function fetchLatestOrdersFromFirebase() {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return []
+async function fetchCollectionList(collectionName, maxDocs = 150) {
+  if (!dbInstance) initFirebase()
+  if (!dbInstance || isFirestorePermissionBlocked()) return []
 
   try {
-    const q = query(collection(dbInstance, 'orders'), limit(150))
+    const q = query(collection(dbInstance, collectionName), limit(maxDocs))
     const snap = await getDocs(q)
     const list = []
     snap.forEach((docSnap) => {
@@ -220,133 +240,82 @@ export async function fetchLatestOrdersFromFirebase() {
     })
     return list
   } catch (error) {
-    console.warn('[Firebase] Error al consultar orders:', error)
+    if (!markFirestorePermissionDenied(error)) {
+      console.warn(`[Firebase] Error al consultar ${collectionName}:`, error)
+    }
     return []
   }
+}
+
+function listenToCollectionList(collectionName, callback, maxDocs = 150) {
+  if (!dbInstance) initFirebase()
+  if (!dbInstance || isFirestorePermissionBlocked()) return () => {}
+
+  let unsub = () => {}
+  try {
+    const q = query(collection(dbInstance, collectionName), limit(maxDocs))
+    unsub = onSnapshot(q, (snapshot) => {
+      const items = []
+      snapshot.forEach((docSnap) => {
+        items.push({ id: docSnap.id, ...docSnap.data() })
+      })
+      callback(items)
+    }, (err) => {
+      if (markFirestorePermissionDenied(err)) {
+        try { unsub() } catch {}
+      } else {
+        console.warn(`[Firebase] Snapshot error en ${collectionName}:`, err)
+      }
+    })
+    return unsub
+  } catch (err) {
+    if (!markFirestorePermissionDenied(err)) {
+      console.warn(`[Firebase] Listener error en ${collectionName}:`, err)
+    }
+    return () => {}
+  }
+}
+
+/**
+ * Consulta directa y única de todas las órdenes de streaming
+ */
+export function fetchLatestOrdersFromFirebase() {
+  return fetchCollectionList('orders', 150)
 }
 
 /**
  * Consulta directa y única de todas las órdenes físicas
  */
-export async function fetchLatestPhysicalOrdersFromFirebase() {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return []
-
-  try {
-    const q = query(collection(dbInstance, 'physical_orders'), limit(150))
-    const snap = await getDocs(q)
-    const list = []
-    snap.forEach((docSnap) => {
-      list.push({ id: docSnap.id, ...docSnap.data() })
-    })
-    return list
-  } catch (error) {
-    console.warn('[Firebase] Error al consultar physical_orders:', error)
-    return []
-  }
+export function fetchLatestPhysicalOrdersFromFirebase() {
+  return fetchCollectionList('physical_orders', 150)
 }
 
 /**
  * Consulta directa de usuarios registrados
  */
-export async function fetchRegisteredUsersFromFirebase() {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return []
-
-  try {
-    const q = query(collection(dbInstance, 'registered_users'), limit(150))
-    const snap = await getDocs(q)
-    const list = []
-    snap.forEach((docSnap) => {
-      list.push({ id: docSnap.id, ...docSnap.data() })
-    })
-    return list
-  } catch (error) {
-    console.warn('[Firebase] Error al consultar registered_users:', error)
-    return []
-  }
+export function fetchRegisteredUsersFromFirebase() {
+  return fetchCollectionList('registered_users', 150)
 }
 
 /**
  * Escucha cambios en tiempo real en la colección 'orders'
  */
 export function listenToStreamingOrders(callback) {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return () => {}
-
-  try {
-    const q = query(collection(dbInstance, 'orders'), limit(150))
-    return onSnapshot(q, (snapshot) => {
-      const orders = []
-      snapshot.forEach((docSnap) => {
-        orders.push({ id: docSnap.id, ...docSnap.data() })
-      })
-      callback(orders)
-    }, (err) => {
-      console.warn('[Firebase] Snapshot error en orders:', err)
-    })
-  } catch (err) {
-    console.warn('[Firebase] Listener error:', err)
-    return () => {}
-  }
+  return listenToCollectionList('orders', callback, 150)
 }
 
 /**
  * Escucha cambios en tiempo real en la colección 'physical_orders'
  */
 export function listenToPhysicalOrders(callback) {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return () => {}
-
-  try {
-    const q = query(collection(dbInstance, 'physical_orders'), limit(150))
-    return onSnapshot(q, (snapshot) => {
-      const orders = []
-      snapshot.forEach((docSnap) => {
-        orders.push({ id: docSnap.id, ...docSnap.data() })
-      })
-      callback(orders)
-    }, (err) => {
-      console.warn('[Firebase] Snapshot error en physical_orders:', err)
-    })
-  } catch (err) {
-    console.warn('[Firebase] Listener error:', err)
-    return () => {}
-  }
+  return listenToCollectionList('physical_orders', callback, 150)
 }
 
 /**
  * Escucha cambios en tiempo real en la colección 'registered_users'
  */
 export function listenToRegisteredUsers(callback) {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return () => {}
-
-  try {
-    const q = query(collection(dbInstance, 'registered_users'), limit(150))
-    return onSnapshot(q, (snapshot) => {
-      const users = []
-      snapshot.forEach((docSnap) => {
-        users.push({ id: docSnap.id, ...docSnap.data() })
-      })
-      callback(users)
-    }, (err) => {
-      console.warn('[Firebase] Snapshot error en registered_users:', err)
-    })
-  } catch (err) {
-    console.warn('[Firebase] Listener error:', err)
-    return () => {}
-  }
+  return listenToCollectionList('registered_users', callback, 150)
 }
 
 function convertValueToFirestoreRest(val) {
@@ -507,50 +476,15 @@ export async function saveResellerApplicationToFirebase(appData) {
 /**
  * Consulta directa de postulaciones de revendedores
  */
-export async function fetchLatestResellerApplicationsFromFirebase() {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return []
-
-  try {
-    const q = query(collection(dbInstance, 'reseller_applications'), limit(150))
-    const snap = await getDocs(q)
-    const list = []
-    snap.forEach((docSnap) => {
-      list.push({ id: docSnap.id, ...docSnap.data() })
-    })
-    return list
-  } catch (error) {
-    console.warn('[Firebase] Error al consultar reseller_applications:', error)
-    return []
-  }
+export function fetchLatestResellerApplicationsFromFirebase() {
+  return fetchCollectionList('reseller_applications', 150)
 }
 
 /**
  * Escucha cambios en tiempo real en la colección 'reseller_applications'
  */
 export function listenToResellerApplications(callback) {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return () => {}
-
-  try {
-    const q = query(collection(dbInstance, 'reseller_applications'), limit(150))
-    return onSnapshot(q, (snapshot) => {
-      const apps = []
-      snapshot.forEach((docSnap) => {
-        apps.push({ id: docSnap.id, ...docSnap.data() })
-      })
-      callback(apps)
-    }, (err) => {
-      console.warn('[Firebase] Snapshot error en reseller_applications:', err)
-    })
-  } catch (err) {
-    console.warn('[Firebase] Listener error en reseller_applications:', err)
-    return () => {}
-  }
+  return listenToCollectionList('reseller_applications', callback, 150)
 }
 
 /**
@@ -572,6 +506,7 @@ export async function updateResellerApplicationInFirebase(appId, data) {
     await setDoc(docRef, { ...safeData, updatedAt: new Date().toISOString() }, { merge: true })
     return { success: true }
   } catch (error) {
+    markFirestorePermissionDenied(error)
     console.warn('[Firebase] Error actualizando postulación en Firestore:', error)
     return { success: false, error: error.message }
   }
@@ -598,6 +533,7 @@ export async function saveResellerToFirebase(resellerData) {
     await setDoc(doc(dbInstance, 'resellers', docId), cleanRes, { merge: true })
     return { success: true, id: docId }
   } catch (error) {
+    markFirestorePermissionDenied(error)
     console.warn('[Firebase] Error guardando revendedor en Firestore:', error)
     return { success: false, error: error.message }
   }
@@ -606,50 +542,15 @@ export async function saveResellerToFirebase(resellerData) {
 /**
  * Consulta la lista de revendedores oficiales en Firestore
  */
-export async function fetchResellersFromFirebase() {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return []
-
-  try {
-    const q = query(collection(dbInstance, 'resellers'), limit(200))
-    const snap = await getDocs(q)
-    const list = []
-    snap.forEach((docSnap) => {
-      list.push({ id: docSnap.id, ...docSnap.data() })
-    })
-    return list
-  } catch (error) {
-    console.warn('[Firebase] Error al consultar resellers en Firestore:', error)
-    return []
-  }
+export function fetchResellersFromFirebase() {
+  return fetchCollectionList('resellers', 200)
 }
 
 /**
  * Escucha cambios en tiempo real en la colección 'resellers' de Firestore
  */
 export function listenToResellers(callback) {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return () => {}
-
-  try {
-    const q = query(collection(dbInstance, 'resellers'), limit(200))
-    return onSnapshot(q, (snapshot) => {
-      const resellers = []
-      snapshot.forEach((docSnap) => {
-        resellers.push({ id: docSnap.id, ...docSnap.data() })
-      })
-      callback(resellers)
-    }, (err) => {
-      console.warn('[Firebase] Snapshot error en resellers:', err)
-    })
-  } catch (err) {
-    console.warn('[Firebase] Listener error en resellers:', err)
-    return () => {}
-  }
+  return listenToCollectionList('resellers', callback, 200)
 }
 
 /**
@@ -710,6 +611,7 @@ export async function fetchStoreSettingsFromFirebase() {
   if (!dbInstance) {
     initFirebase()
   }
+  if (isFirestorePermissionBlocked()) return null
 
   // 1. Intentar con Firestore SDK nativo
   if (dbInstance) {
@@ -719,11 +621,14 @@ export async function fetchStoreSettingsFromFirebase() {
         return snap.data()
       }
     } catch (error) {
+      if (markFirestorePermissionDenied(error)) {
+        return null
+      }
       console.warn('[Firebase SDK] Error consultando store_settings en la nube, usando REST:', error)
     }
   }
 
-  // 2. Fallback por REST API directo
+  // 2. Fallback por REST API directo solo si no hubo rechazo de permisos
   try {
     const restData = await fetchStoreSettingsViaRest()
     if (restData) {
@@ -743,10 +648,11 @@ export function listenToStoreSettings(callback) {
   if (!dbInstance) {
     initFirebase()
   }
-  if (!dbInstance) return () => {}
+  if (!dbInstance || isFirestorePermissionBlocked()) return () => {}
 
+  let unsub = () => {}
   try {
-    return onSnapshot(doc(dbInstance, 'settings', 'store_settings'), (snap) => {
+    unsub = onSnapshot(doc(dbInstance, 'settings', 'store_settings'), (snap) => {
       // Ignorar escrituras locales pendientes para no revertir ediciones inmediatas del admin
       if (snap.metadata && snap.metadata.hasPendingWrites) {
         return
@@ -755,10 +661,17 @@ export function listenToStoreSettings(callback) {
         callback(snap.data())
       }
     }, (err) => {
-      console.warn('[Firebase] Snapshot error en store_settings:', err)
+      if (markFirestorePermissionDenied(err)) {
+        try { unsub() } catch {}
+      } else {
+        console.warn('[Firebase] Snapshot error en store_settings:', err)
+      }
     })
+    return unsub
   } catch (err) {
-    console.warn('[Firebase] Listener error store_settings:', err)
+    if (!markFirestorePermissionDenied(err)) {
+      console.warn('[Firebase] Listener error store_settings:', err)
+    }
     return () => {}
   }
 }
@@ -779,6 +692,7 @@ export async function saveSupportTicketToFirebase(ticketData) {
     await setDoc(doc(dbInstance, 'support_tickets', docId), cleanTicket, { merge: true })
     return { success: true, id: docId }
   } catch (error) {
+    markFirestorePermissionDenied(error)
     console.warn('[Firebase] Error guardando ticket de soporte:', error)
     return { success: false, error: error.message }
   }
@@ -788,26 +702,7 @@ export async function saveSupportTicketToFirebase(ticketData) {
  * Escucha cambios en tiempo real en 'support_tickets'
  */
 export function listenToSupportTickets(callback) {
-  if (!dbInstance) {
-    initFirebase()
-  }
-  if (!dbInstance) return () => {}
-
-  try {
-    const q = query(collection(dbInstance, 'support_tickets'), limit(150))
-    return onSnapshot(q, (snapshot) => {
-      const tickets = []
-      snapshot.forEach((docSnap) => {
-        tickets.push({ id: docSnap.id, ...docSnap.data() })
-      })
-      callback(tickets)
-    }, (err) => {
-      console.warn('[Firebase] Snapshot error en support_tickets:', err)
-    })
-  } catch (err) {
-    console.warn('[Firebase] Listener error support_tickets:', err)
-    return () => {}
-  }
+  return listenToCollectionList('support_tickets', callback, 150)
 }
 
 /**
@@ -882,50 +777,66 @@ export async function deleteGiveawayEntryInFirebase(entryId) {
 
 export async function fetchMarketingHubFromFirebase() {
   if (!dbInstance) initFirebase()
-  if (!dbInstance) return null
+  if (!dbInstance || isFirestorePermissionBlocked()) return null
   try {
     const snap = await getDoc(doc(dbInstance, 'settings', 'marketing_hub'))
     return snap.exists() ? snap.data() : null
   } catch (error) {
+    markFirestorePermissionDenied(error)
     return null
   }
 }
 
 export function listenToMarketingHub(callback) {
   if (!dbInstance) initFirebase()
-  if (!dbInstance) return () => {}
+  if (!dbInstance || isFirestorePermissionBlocked()) return () => {}
+  let unsub = () => {}
   try {
-    return onSnapshot(doc(dbInstance, 'settings', 'marketing_hub'), (snap) => {
+    unsub = onSnapshot(doc(dbInstance, 'settings', 'marketing_hub'), (snap) => {
       if (snap.exists()) callback(snap.data())
     }, (err) => {
-      console.warn('[Firebase] Snapshot error marketing_hub:', err)
+      if (markFirestorePermissionDenied(err)) {
+        try { unsub() } catch {}
+      } else {
+        console.warn('[Firebase] Snapshot error marketing_hub:', err)
+      }
     })
-  } catch {
+    return unsub
+  } catch (err) {
+    markFirestorePermissionDenied(err)
     return () => {}
   }
 }
 
 export async function fetchGiveawayEntriesFromFirebase() {
   if (!dbInstance) initFirebase()
-  if (!dbInstance) return null
+  if (!dbInstance || isFirestorePermissionBlocked()) return null
   try {
     const snap = await getDoc(doc(dbInstance, 'settings', 'giveaways_entries'))
     return snap.exists() ? snap.data() : null
-  } catch {
+  } catch (error) {
+    markFirestorePermissionDenied(error)
     return null
   }
 }
 
 export function listenToGiveawayEntries(callback) {
   if (!dbInstance) initFirebase()
-  if (!dbInstance) return () => {}
+  if (!dbInstance || isFirestorePermissionBlocked()) return () => {}
+  let unsub = () => {}
   try {
-    return onSnapshot(doc(dbInstance, 'settings', 'giveaways_entries'), (snap) => {
+    unsub = onSnapshot(doc(dbInstance, 'settings', 'giveaways_entries'), (snap) => {
       if (snap.exists()) callback(snap.data())
     }, (err) => {
-      console.warn('[Firebase] Snapshot error giveaways_entries:', err)
+      if (markFirestorePermissionDenied(err)) {
+        try { unsub() } catch {}
+      } else {
+        console.warn('[Firebase] Snapshot error giveaways_entries:', err)
+      }
     })
-  } catch {
+    return unsub
+  } catch (err) {
+    markFirestorePermissionDenied(err)
     return () => {}
   }
 }
@@ -1113,7 +1024,16 @@ export async function deleteReceiptFromFirestore(orderId) {
 /**
  * Prueba la conexión con Firebase intentando una lectura básica y limpiando apps temporales
  */
-export async function testFirebaseConnection(config = null) {
+export async function testFirebaseConnection(config = null, { force = false } = {}) {
+  if (force) {
+    resetFirestorePermissionBackoff()
+  } else if (isFirestorePermissionBlocked()) {
+    return {
+      success: false,
+      permissionDenied: true,
+      message: 'Missing or insufficient permissions.'
+    }
+  }
   let testApp = null
   try {
     const testConfig = (config && config.apiKey && config.projectId) ? config : OFFICIAL_FIREBASE_CONFIG
@@ -1123,6 +1043,7 @@ export async function testFirebaseConnection(config = null) {
     await getDocs(q)
     return { success: true, message: '¡Conexión exitosa con Firebase Firestore!' }
   } catch (error) {
+    markFirestorePermissionDenied(error)
     return { success: false, message: error.message }
   } finally {
     if (testApp) {
