@@ -33,6 +33,13 @@ import { testFirebaseConnection, resetFirestorePermissionBackoff } from '../serv
 import { parseGamingTextList, matchGamingListWithCatalog, smartSearchGamingMatch, resolveOfficialGameImage } from '../services/gamingListParser'
 import { matchesGamingCategoryFilter, resolveNormalizedGamingTaxonomy } from '../services/gamingTaxonomy'
 import { parseComboDevices, formatComboDevicesLabel, normalizeComboOptions, generateDefaultComboOptions } from '../services/officialCombosData'
+import {
+  ALLY_RESELLER_TIERS,
+  AR_TAX_PROFILES,
+  resolveOfficialArgentinaPlanRef,
+  computeAutoStreamingPlanPricing,
+  computeAllyStreamingPlanPricing
+} from '../services/streamingPricingEngine'
 const FlyerGeneratorModal = defineAsyncComponent(() => import('../components/FlyerGeneratorModal.vue'))
 const SharePlaqueModal = defineAsyncComponent(() => import('../components/SharePlaqueModal.vue'))
 const ReceiptViewerModal = defineAsyncComponent(() => import('../components/ReceiptViewerModal.vue'))
@@ -3446,11 +3453,16 @@ const gamingInquiryTicketsForAdmin = computed(() => {
   return (adminStore.supportTickets || []).filter(t => t.type === 'game_request' || t.category === 'gaming')
 })
 
+const openLiveChatCount = computed(() => {
+  return (adminStore.supportTickets || []).filter(t => t.type === 'live_chat' && t.status !== 'Resuelto').length
+})
+
 const filteredSupportTicketsForAdmin = computed(() => {
   const all = adminStore.supportTickets || []
   if (supportTicketFilter.value === 'OPEN') return all.filter(t => t.status !== 'Resuelto')
+  if (supportTicketFilter.value === 'CHAT') return all.filter(t => t.type === 'live_chat')
   if (supportTicketFilter.value === 'GAME_REQUESTS') return all.filter(t => t.type === 'game_request')
-  if (supportTicketFilter.value === 'SUPPORT') return all.filter(t => t.type !== 'game_request')
+  if (supportTicketFilter.value === 'SUPPORT') return all.filter(t => t.type !== 'game_request' && t.type !== 'live_chat')
   return all
 })
 
@@ -3461,7 +3473,112 @@ const handleResolveSupportTicket = (ticket) => {
   const reply = supportTicketReplies.value[ticket.id] || defaultReply
   const res = adminStore.resolveSupportTicket(ticket.id, reply)
   if (res.success) {
+    supportTicketReplies.value[ticket.id] = ''
     toast.add(`✅ Ticket #${ticket.id} marcado como resuelto y respondido`, 'success')
+  }
+}
+
+const handleSendLiveChatReply = (ticket) => {
+  const txt = String(supportTicketReplies.value[ticket.id] || '').trim()
+  if (!txt) {
+    toast.add('Escribe una respuesta para enviar al chat en vivo.', 'warning')
+    return
+  }
+  const res = adminStore.sendSupportChatMessage({
+    ticketId: ticket.id,
+    senderRole: 'admin',
+    senderName: adminStore.adminAuth?.name || 'Soporte Oficial StreamePro',
+    text: txt
+  })
+  if (res?.success) {
+    supportTicketReplies.value[ticket.id] = ''
+    toast.add(`💬 Mensaje enviado en vivo al ticket #${ticket.id}`, 'success')
+  }
+}
+
+const handleRecalculateAllStreaming = (forceAuto = false) => {
+  const res = adminStore.recalculateAllStreamingPricing({ forceAuto })
+  if (res?.success) {
+    toast.add(
+      forceAuto
+        ? `⚡ Precios automáticos recalculados en ${res.updatedCount} planes según Tarifas Oficiales AR c/ Impuestos.`
+        : `✓ Referencias Oficiales AR con impuestos y ahorros actualizados en ${res.totalPlans} planes.`,
+      'success'
+    )
+  }
+}
+
+// ==========================================
+// SISTEMA DE ALIADOS DE REVENDEDORES STREAMING (ADMIN)
+// ==========================================
+const showResellerAllyModal = ref(false)
+const editingAllyReseller = ref(null)
+const allyOverrideSearch = ref('')
+const resellerAllyForm = ref({
+  enabled: true,
+  tier: 'plata',
+  discountPercent: 10,
+  notes: '',
+  platformOverrides: {}
+})
+
+const openResellerAllyModal = (reseller) => {
+  if (!reseller) return
+  editingAllyReseller.value = reseller
+  const cfg = reseller.allyConfig || {}
+  const tierKey = String(cfg.tier && cfg.tier !== 'estandar' ? cfg.tier : 'plata').toLowerCase()
+  const tierDef = ALLY_RESELLER_TIERS[tierKey] || ALLY_RESELLER_TIERS.plata
+  resellerAllyForm.value = {
+    enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : true,
+    tier: tierKey,
+    discountPercent: cfg.discountPercent !== undefined && cfg.enabled ? Number(cfg.discountPercent) : tierDef.discountPercent,
+    notes: cfg.notes || '',
+    platformOverrides: { ...(cfg.platformOverrides || {}) }
+  }
+  allyOverrideSearch.value = ''
+  showResellerAllyModal.value = true
+}
+
+const onSelectAdminAllyTier = (tierKey) => {
+  const tierDef = ALLY_RESELLER_TIERS[tierKey] || ALLY_RESELLER_TIERS.plata
+  resellerAllyForm.value.tier = tierDef.key
+  resellerAllyForm.value.enabled = tierDef.key !== 'estandar'
+  resellerAllyForm.value.discountPercent = tierDef.discountPercent
+}
+
+const saveResellerAllyConfigFromAdmin = () => {
+  if (!editingAllyReseller.value) return
+  const res = adminStore.updateResellerAllyConfig(editingAllyReseller.value.id, {
+    enabled: resellerAllyForm.value.enabled,
+    tier: resellerAllyForm.value.tier,
+    discountPercent: Number(resellerAllyForm.value.discountPercent || 0),
+    notes: resellerAllyForm.value.notes,
+    platformOverrides: resellerAllyForm.value.platformOverrides
+  })
+  if (res?.success) {
+    toast.add(
+      res.allyConfig.enabled
+        ? `🤝 ${editingAllyReseller.value.name} configurado como ${ALLY_RESELLER_TIERS[res.allyConfig.tier]?.name || 'Aliado Streaming'} (-${res.allyConfig.discountPercent}%).`
+        : `✓ Modalidad Aliado Streaming desactivada para ${editingAllyReseller.value.name}.`,
+      'success'
+    )
+    showResellerAllyModal.value = false
+  }
+}
+
+const quickToggleResellerAlly = (reseller) => {
+  const nextEnabled = !Boolean(reseller?.allyConfig?.enabled)
+  const res = adminStore.updateResellerAllyConfig(reseller.id, {
+    enabled: nextEnabled,
+    tier: nextEnabled ? (reseller?.allyConfig?.tier && reseller.allyConfig.tier !== 'estandar' ? reseller.allyConfig.tier : 'plata') : 'estandar'
+  })
+  if (res?.success) {
+    toast.add(
+      nextEnabled
+        ? `🤝 ${reseller.name} activado como Aliado Streaming (${ALLY_RESELLER_TIERS[res.allyConfig.tier]?.shortBadge || '-10%'}).`
+        : `✓ Tarifa Aliado Streaming desactivada para ${reseller.name}.`,
+      'info'
+    )
   }
 }
 
@@ -5271,12 +5388,51 @@ const planEditForm = ref({
   label: '',
   providerCost: 0,
   resellerProfit: 0,
-  clientPrice: 0
+  clientPrice: 0,
+  description: '',
+  quality: '',
+  deliveryTime: '',
+  type: 'perfil',
+  units: 1,
+  officialPlanName: '',
+  officialBasePrice: 0,
+  officialTaxRate: 0.53,
+  autoPricing: false,
+  targetDiscountPct: 55
 })
+
+const planEditLivePreview = computed(() => {
+  return computeAutoStreamingPlanPricing({
+    platformKey: editingPlatformKey.value,
+    planKey: editingPlanKey.value,
+    plan: {
+      providerCost: Number(planEditForm.value.providerCost || 0),
+      resellerProfit: Number(planEditForm.value.resellerProfit || 0),
+      clientPrice: Number(planEditForm.value.clientPrice || 0),
+      units: Number(planEditForm.value.units || 1),
+      type: planEditForm.value.type || 'perfil',
+      label: planEditForm.value.label || '',
+      officialPlanName: planEditForm.value.officialPlanName || '',
+      officialBasePrice: Number(planEditForm.value.officialBasePrice || 0),
+      officialTaxRate: Number(planEditForm.value.officialTaxRate ?? 0.53),
+      targetDiscountPct: Number(planEditForm.value.targetDiscountPct || 55)
+    },
+    targetDiscountPct: Number(planEditForm.value.targetDiscountPct || 55)
+  })
+})
+
+const applyAutoPriceToEditForm = () => {
+  const preview = planEditLivePreview.value
+  planEditForm.value.autoPricing = true
+  planEditForm.value.clientPrice = preview.autoClientPrice
+  planEditForm.value.resellerProfit = preview.autoResellerProfit
+  toast.add(`⚡ Precio plataforma ajustado automáticamente a $${preview.autoClientPrice.toLocaleString()} ARS (-${preview.savingsPercent}% vs Oficial AR)`, 'success')
+}
 
 const openPlanEdit = (platKey, pKey, plan) => {
   editingPlatformKey.value = platKey
   editingPlanKey.value = pKey
+  const refInfo = resolveOfficialArgentinaPlanRef(platKey, pKey, plan)
   planEditForm.value = {
     label: plan.label || '',
     providerCost: Number(plan.providerCost || 0),
@@ -5286,28 +5442,46 @@ const openPlanEdit = (platKey, pKey, plan) => {
     quality: plan.quality || '',
     deliveryTime: plan.deliveryTime || '',
     type: plan.type || 'perfil',
-    units: Number(plan.units || 1)
+    units: Number(plan.units || 1),
+    officialPlanName: plan.officialPlanName || refInfo.officialPlanName || '',
+    officialBasePrice: Number(plan.officialBasePrice || refInfo.officialBasePrice || 0),
+    officialTaxRate: plan.officialTaxRate !== undefined ? Number(plan.officialTaxRate) : Number(refInfo.officialTaxRate ?? 0.53),
+    autoPricing: Boolean(plan.autoPricing),
+    targetDiscountPct: Number(plan.targetDiscountPct || refInfo.defaultTargetDiscountPct || 55)
   }
   editingPlanModal.value = true
 }
 
 const savePlanEdit = () => {
+  const finalPreview = planEditLivePreview.value
+  const effectiveClientPrice = planEditForm.value.autoPricing
+    ? finalPreview.autoClientPrice
+    : Number(planEditForm.value.clientPrice)
+  const effectiveResellerProfit = planEditForm.value.autoPricing
+    ? finalPreview.autoResellerProfit
+    : Number(planEditForm.value.resellerProfit)
+
   adminStore.updatePricingPlan({
     platform: editingPlatformKey.value,
     planKey: editingPlanKey.value,
     planData: {
       label: planEditForm.value.label,
       providerCost: Number(planEditForm.value.providerCost),
-      resellerProfit: Number(planEditForm.value.resellerProfit),
-      clientPrice: Number(planEditForm.value.clientPrice),
+      resellerProfit: effectiveResellerProfit,
+      clientPrice: effectiveClientPrice,
       description: (planEditForm.value.description || '').trim(),
       quality: (planEditForm.value.quality || '').trim(),
       deliveryTime: (planEditForm.value.deliveryTime || '').trim(),
       type: planEditForm.value.type || 'perfil',
-      units: Number(planEditForm.value.units || 1)
+      units: Number(planEditForm.value.units || 1),
+      officialPlanName: (planEditForm.value.officialPlanName || '').trim(),
+      officialBasePrice: Number(planEditForm.value.officialBasePrice || 0),
+      officialTaxRate: Number(planEditForm.value.officialTaxRate ?? 0.53),
+      autoPricing: Boolean(planEditForm.value.autoPricing),
+      targetDiscountPct: Number(planEditForm.value.targetDiscountPct || 55)
     }
   })
-  toast.add(`Precios y detalles de ${editingPlatformKey.value} (${planEditForm.value.label}) actualizados y guardados en DB`, 'success')
+  toast.add(`Precios AR y ficha de ${editingPlatformKey.value} (${planEditForm.value.label}) actualizados y guardados en DB`, 'success')
   editingPlanModal.value = false
 }
 
@@ -6624,38 +6798,38 @@ const deletePackageItem = (pkgId) => {
           <button 
             v-if="isTabInCurrentCategory('inventory')"
             @click="adminTab = 'inventory'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'inventory' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'inventory' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             📦 Inventario & Stock
           </button>
           <button 
             v-if="isTabInCurrentCategory('catalog')"
             @click="adminTab = 'catalog'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'catalog' ? 'bg-cyan-400 text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'catalog' ? 'bg-cyan-400 text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             🏷️ Catálogo & Precios ({{ Object.keys(adminStore.pricingCatalog).length }})
           </button>
           <button 
             v-if="isTabInCurrentCategory('orders')"
             @click="adminTab = 'orders'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'orders' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'orders' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             🚚 Despachos ({{ streamingStats.pending }})
-            <span v-if="adminStore.openSupportTickets?.length > 0" class="bg-rose-500 text-white font-mono text-[10px] px-1.5 py-0.2 rounded-full font-black animate-pulse" title="Tickets de soporte abiertos">
-              🆘 {{ adminStore.openSupportTickets.length }}
+            <span v-if="adminStore.openSupportTickets?.length > 0" class="bg-rose-500 text-white font-mono text-[10px] px-1.5 py-0.2 rounded-full font-black animate-pulse" title="Tickets y chats de soporte abiertos">
+              💬 {{ adminStore.openSupportTickets.length }}
             </span>
           </button>
           <button 
             v-if="isTabInCurrentCategory('renewals')"
             @click="adminTab = 'renewals'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'renewals' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'renewals' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             🔄 Renovaciones ({{ adminStore.renewalRequests.length }})
           </button>
           <button 
             v-if="isTabInCurrentCategory('resellers')"
             @click="adminTab = 'resellers'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'resellers' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'resellers' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             👥 Revendedores ({{ adminStore.resellers.length }})
             <span v-if="adminStore.pendingResellerApplications?.length > 0" class="bg-red-500 text-white font-mono text-[10px] px-2 py-0.5 rounded-full font-black animate-pulse shadow">
@@ -6665,28 +6839,28 @@ const deletePackageItem = (pkgId) => {
           <button 
             v-if="isTabInCurrentCategory('clients')"
             @click="adminTab = 'clients'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'clients' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'clients' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             👤 Clientes & Ventas ({{ resellerStore.clients.length }})
           </button>
           <button 
             v-if="isTabInCurrentCategory('users')"
             @click="adminTab = 'users'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'users' ? 'bg-sky-400 text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'users' ? 'bg-sky-400 text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             📇 Directorio Clientes & PINs ({{ adminStore.registeredUsers.length }})
           </button>
           <button 
             v-if="isTabInCurrentCategory('giftcards')"
             @click="adminTab = 'giftcards'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'giftcards' ? 'bg-gradient-to-r from-amber-400 to-rose-400 text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'giftcards' ? 'bg-gradient-to-r from-amber-400 to-rose-400 text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             🎁 Tarjetas de Regalo & Billeteras ({{ adminStore.giftCards?.length || 0 }})
           </button>
           <button 
             v-if="isTabInCurrentCategory('physical')"
             @click="adminTab = 'physical'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'physical' ? 'bg-amber-400 text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'physical' ? 'bg-amber-400 text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             📦 Tienda & Catálogo Físico ({{ adminStore.physicalProducts.length }})
             <span v-if="adminStore.pendingPhysicalOrders.length > 0" class="bg-red-500 text-white font-mono text-[10px] px-1.5 py-0.2 rounded-full font-black animate-pulse">
@@ -6696,14 +6870,14 @@ const deletePackageItem = (pkgId) => {
           <button 
             v-if="isTabInCurrentCategory('packages')"
             @click="adminTab = 'packages'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'packages' ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'packages' ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             🎁 Paquetes & Ofertas ({{ adminStore.packages.length }})
           </button>
           <button 
             v-if="isTabInCurrentCategory('gaming')"
             @click="adminTab = 'gaming'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'gaming' ? 'bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'gaming' ? 'bg-gradient-to-r from-indigo-500 to-purple-600 text-white font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             🎮 Juegos Digitales ({{ adminStore.processedGamingProducts.length }})
             <span v-if="adminStore.gamingSalesStats?.pendingCount > 0" class="bg-amber-400 text-slate-950 font-mono text-[10px] px-1.5 py-0.2 rounded-full font-black animate-pulse" title="Pedidos gamer pendientes">
@@ -6716,7 +6890,7 @@ const deletePackageItem = (pkgId) => {
           <button 
             v-if="isTabInCurrentCategory('bank')"
             @click="adminTab = 'bank'"
-            :class="['px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer', adminTab === 'bank' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+            :class="['px-4 sm:px-5 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap', adminTab === 'bank' ? 'bg-brand-accent text-slate-950 font-black shadow' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
           >
             🏦 Cuentas & Validador de Pagos
             <span v-if="adminStore.bankTransfers?.length > 0" class="bg-emerald-500 text-slate-950 font-mono text-[10px] px-2 py-0.5 rounded-full font-black">
@@ -6978,6 +7152,13 @@ const deletePackageItem = (pkgId) => {
             </button>
             <button
               type="button"
+              @click="supportTicketFilter = 'CHAT'"
+              :class="['px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer', supportTicketFilter === 'CHAT' ? 'bg-cyan-500 text-slate-950 font-black' : 'bg-slate-900 text-cyan-300 hover:text-white']"
+            >
+              💬 Chat en Vivo ({{ openLiveChatCount }})
+            </button>
+            <button
+              type="button"
               @click="supportTicketFilter = 'GAME_REQUESTS'"
               :class="['px-3 py-1 rounded-lg text-[11px] font-bold cursor-pointer', supportTicketFilter === 'GAME_REQUESTS' ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-900 text-amber-300 hover:text-white']"
             >
@@ -7012,16 +7193,19 @@ const deletePackageItem = (pkgId) => {
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="font-mono font-bold text-indigo-300">#{{ t.id }}</span>
-                <span :class="['text-[10px] font-bold px-1.5 py-0.5 rounded', t.type === 'game_request' ? 'bg-amber-500/20 text-amber-300' : 'bg-rose-500/20 text-rose-300']">
-                  {{ t.type === 'game_request' ? '🎮 Juego Manual' : '🆘 Soporte' }}
+                <span :class="['text-[10px] font-bold px-1.5 py-0.5 rounded', t.type === 'game_request' ? 'bg-amber-500/20 text-amber-300' : (t.type === 'live_chat' ? 'bg-cyan-500/20 text-cyan-300' : 'bg-rose-500/20 text-rose-300')]">
+                  {{ t.type === 'game_request' ? '🎮 Juego Manual' : (t.type === 'live_chat' ? '💬 Chat en Vivo' : '🆘 Soporte') }}
                 </span>
                 <span :class="['text-[10px] font-bold px-1.5 py-0.5 rounded', t.sourceRole === 'reseller' ? 'bg-purple-500/20 text-purple-300' : 'bg-sky-500/20 text-sky-300']">
                   {{ t.sourceRole === 'reseller' ? '🏪 Revendedor' : '👤 Cliente' }}
                 </span>
                 <span class="font-black text-white">{{ t.clientName }}</span>
                 <span class="text-[10px] text-slate-400 font-mono">({{ t.phone || t.clientNumber }})</span>
+                <span v-if="Number(t.unreadByAdmin || 0) > 0" class="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-cyan-500 text-slate-950 animate-pulse">
+                  {{ t.unreadByAdmin }} nuevo(s)
+                </span>
               </div>
-              <span :class="['text-[10px] px-2 py-0.5 rounded-full font-bold', t.status === 'Resuelto' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300']">
+              <span :class="['text-[10px] px-2 py-0.5 rounded-full font-bold', t.status === 'Resuelto' ? 'bg-emerald-500/20 text-emerald-300' : (t.status === 'En Chat' ? 'bg-cyan-500/20 text-cyan-300' : 'bg-amber-500/20 text-amber-300')]">
                 {{ t.status }}
               </span>
             </div>
@@ -7031,21 +7215,48 @@ const deletePackageItem = (pkgId) => {
               <span v-if="t.requestedLicense" class="text-[10px] text-indigo-300"> · {{ t.requestedLicense }}</span>
               <span v-if="t.orderId" class="font-mono text-slate-400"> · Orden #{{ t.orderId }}</span>
             </p>
-            <p class="text-slate-300 bg-slate-900/70 p-2 rounded-lg">{{ t.message }}</p>
 
-            <div v-if="t.status !== 'Resuelto'" class="flex flex-wrap gap-1.5 pt-1">
+            <!-- Hilo de conversación en vivo cuando existe historial de mensajes -->
+            <div v-if="Array.isArray(t.messages) && t.messages.length > 0" class="space-y-1.5 max-h-40 overflow-y-auto custom-scrollbar bg-slate-900/75 p-2 rounded-lg border border-slate-800/80">
+              <div
+                v-for="m in t.messages"
+                :key="m.id"
+                :class="['px-2 py-1.5 rounded-lg text-[11px]', m.senderRole === 'admin' ? 'bg-emerald-950/50 border border-emerald-500/30 text-emerald-200 ml-4' : 'bg-slate-950 border border-slate-800 text-slate-200 mr-4']"
+              >
+                <div class="flex items-center justify-between text-[9px] font-bold uppercase mb-0.5">
+                  <span :class="m.senderRole === 'admin' ? 'text-emerald-400' : 'text-sky-300'">
+                    {{ m.senderRole === 'admin' ? '🛡️ Tú (Soporte)' : (m.senderName || t.clientName) }}
+                  </span>
+                  <span class="text-slate-500 font-mono">{{ m.timeLabel }}</span>
+                </div>
+                <p class="whitespace-pre-wrap">{{ m.text }}</p>
+              </div>
+            </div>
+            <p v-else class="text-slate-300 bg-slate-900/70 p-2 rounded-lg">{{ t.message }}</p>
+
+            <div class="flex flex-wrap gap-1.5 pt-1">
               <input
                 v-model="supportTicketReplies[t.id]"
+                @keyup.enter="handleSendLiveChatReply(t)"
                 type="text"
-                :placeholder="t.type === 'game_request' ? 'Responder disponibilidad o cotización...' : 'Respuesta para el cliente (Bóveda)...'"
-                class="flex-1 min-w-[140px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-white outline-none"
+                :placeholder="t.type === 'game_request' ? 'Responder disponibilidad o cotización...' : 'Escribir mensaje en vivo o solución...'"
+                class="flex-1 min-w-[140px] bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-lg px-2.5 py-1.5 text-[11px] text-white outline-none"
               >
               <button
+                type="button"
+                @click="handleSendLiveChatReply(t)"
+                class="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px] cursor-pointer"
+                title="Enviar mensaje en tiempo real al chat del cliente/revendedor"
+              >
+                💬 Chat
+              </button>
+              <button
+                v-if="t.status !== 'Resuelto'"
                 type="button"
                 @click="handleResolveSupportTicket(t)"
                 class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
               >
-                ✅ Responder
+                ✅ Resolver
               </button>
               <button
                 v-if="t.phone"
@@ -7066,7 +7277,7 @@ const deletePackageItem = (pkgId) => {
                 🛒 POS
               </button>
             </div>
-            <p v-else-if="t.adminReply" class="text-[11px] text-emerald-300 italic">
+            <p v-if="t.adminReply && (!Array.isArray(t.messages) || t.messages.length === 0)" class="text-[11px] text-emerald-300 italic">
               Respuesta: {{ t.adminReply }}
             </p>
           </div>
@@ -8305,6 +8516,9 @@ const deletePackageItem = (pkgId) => {
               </div>
 
               <h4 class="font-black text-white text-base leading-snug">{{ app.fullName }}</h4>
+              <span v-if="app.programType === 'streaming_ally'" class="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-400/40 mt-1">
+                <span>🤝</span> Postula a Aliado Streaming
+              </span>
               <span class="text-[11px] font-mono text-slate-400 block">{{ app.city || 'Ciudad no especificada' }}</span>
               <span v-if="app.storeName" class="text-[11px] text-amber-300 font-bold block mt-0.5">
                 🏪 Tienda propuesta: {{ app.storeName }}
@@ -8415,6 +8629,9 @@ const deletePackageItem = (pkgId) => {
                 <span :class="['text-[10px] font-bold px-2 py-0.5 rounded border', res.shopConfig?.showPhysical ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-slate-800 text-slate-500 border-slate-700']">
                   {{ res.shopConfig?.showPhysical ? '📦 Físicos: ON' : '📦 Físicos: OFF' }}
                 </span>
+                <span :class="['text-[10px] font-black px-2 py-0.5 rounded border', res.allyConfig?.enabled ? (ALLY_RESELLER_TIERS[res.allyConfig?.tier || 'plata']?.badgeClass || 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40') : 'bg-slate-900 text-slate-500 border-slate-800']">
+                  {{ res.allyConfig?.enabled ? `🤝 Aliado ${(res.allyConfig?.tier || 'plata').toUpperCase()} (-${res.allyConfig?.discountPercent || 10}%)` : 'Estándar' }}
+                </span>
               </div>
               <h4 class="font-black text-white text-lg mt-1.5">{{ res.name }}</h4>
               <p class="text-xs text-slate-400">WhatsApp: <span class="text-slate-200">{{ res.contactNumber }}</span></p>
@@ -8511,6 +8728,15 @@ const deletePackageItem = (pkgId) => {
               title="Ajustar catálogo y rubros que vende este distribuidor"
             >
               <span>🛍️ Tienda & Catálogo</span>
+            </button>
+            <button 
+              @click="openResellerAllyModal(res)" 
+              type="button"
+              :class="['text-xs font-bold px-3 py-2 rounded-xl transition-all border flex items-center gap-1.5 cursor-pointer', res.allyConfig?.enabled ? 'bg-cyan-500/20 hover:bg-cyan-500 text-cyan-300 hover:text-slate-950 border-cyan-400/40 font-black' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700']"
+              title="Configurar nivel de Aliado Streaming y precios adaptados por plataforma"
+            >
+              <span>🤝</span>
+              <span>{{ res.allyConfig?.enabled ? `Aliado (-${res.allyConfig?.discountPercent ?? 10}%)` : 'Aliado Streaming' }}</span>
             </button>
             <button 
               @click="handleToggleResellerPhysical(res.id)" 
@@ -9658,10 +9884,10 @@ const deletePackageItem = (pkgId) => {
         </div>
       </div>
 
-      <!-- Barra de Búsqueda Rápida de Plataformas en Catálogo -->
+      <!-- Barra de Búsqueda Rápida de Plataformas en Catálogo + Cálculo Automático AR -->
       <div v-if="catalogAdminSubTab === 'platforms'" class="space-y-6">
-      <div class="flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 bg-[#020617] rounded-2xl border border-slate-800">
-        <div class="relative flex-1 w-full sm:w-auto">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3.5 bg-[#020617] rounded-2xl border border-slate-800">
+        <div class="relative flex-1 w-full">
           <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs">🔍</span>
           <input 
             v-model="catalogSearchQuery" 
@@ -9671,9 +9897,25 @@ const deletePackageItem = (pkgId) => {
           />
           <button v-if="catalogSearchQuery" @click="catalogSearchQuery = ''" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs">✕</button>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            @click="handleRecalculateAllStreaming(false)"
+            class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/30 text-[11px] font-bold transition cursor-pointer"
+            title="Sincroniza las referencias oficiales de Argentina con impuestos sin alterar precios de venta manuales"
+          >
+            🇦🇷 Actualizar Ref. Oficial AR
+          </button>
+          <button
+            type="button"
+            @click="handleRecalculateAllStreaming(true)"
+            class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:brightness-110 text-slate-950 text-[11px] font-black transition cursor-pointer shadow"
+            title="Recalcula automáticamente todos los precios de plataforma basados en Oficial AR c/ impuestos + costos"
+          >
+            ⚡ Recalcular Precios Automáticos
+          </button>
           <span class="text-xs text-slate-400 font-mono">
-            {{ Object.keys(filteredPricingCatalog).length }} de {{ Object.keys(adminStore.pricingCatalog || {}).length }} plataformas
+            {{ Object.keys(filteredPricingCatalog).length }}/{{ Object.keys(adminStore.pricingCatalog || {}).length }}
           </span>
         </div>
       </div>
@@ -9751,8 +9993,20 @@ const deletePackageItem = (pkgId) => {
               class="bg-slate-950 p-3.5 rounded-xl border border-slate-800/80 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs"
             >
               <div>
-                <strong class="text-white block">{{ plan.label }}</strong>
-                <span class="text-[11px] text-slate-400 font-mono">Tipo: {{ plan.type || 'perfil' }} • Unidades: {{ plan.units || 1 }}</span>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <strong class="text-white">{{ plan.label }}</strong>
+                  <span v-if="plan.autoPricing" class="text-[9px] font-black px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                    ⚡ AUTO AR
+                  </span>
+                  <span v-if="plan.savingsPercent > 0" class="text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                    Ahorro -{{ plan.savingsPercent }}%
+                  </span>
+                </div>
+                <span class="text-[11px] text-slate-400 font-mono block">Tipo: {{ plan.type || 'perfil' }} • Unidades: {{ plan.units || 1 }}</span>
+                <span v-if="plan.officialFinalPrice" class="text-[10px] text-rose-300/90 font-mono block">
+                  Oficial AR c/ imp.: <strong>${{ Number(plan.officialFinalPrice).toLocaleString() }}</strong>
+                  <span class="text-slate-500"> ({{ plan.officialTaxLabel || `+${plan.officialTaxRatePercent || 53}% Imp. AR` }})</span>
+                </span>
                 <span v-if="plan.description" class="text-[10px] text-slate-500 block mt-0.5">{{ plan.description }}</span>
               </div>
               <div class="flex flex-wrap items-center gap-2 sm:gap-3">
@@ -9760,6 +10014,7 @@ const deletePackageItem = (pkgId) => {
                   <div class="text-slate-400 text-[10px]">Costo: <strong class="text-slate-200">${{ plan.providerCost?.toLocaleString() }}</strong></div>
                   <div class="text-emerald-400 text-[10px]">Ganancia Rev.: <strong>+${{ plan.resellerProfit?.toLocaleString() }}</strong></div>
                   <div class="text-amber-400 font-bold text-xs">P. Venta: ${{ plan.clientPrice?.toLocaleString() }} ARS</div>
+                  <div v-if="plan.savingsAmount > 0" class="text-[9px] text-sky-300">Ahorra Cliente: ${{ Number(plan.savingsAmount).toLocaleString() }}</div>
                 </div>
                 <button 
                   @click="handleDuplicatePlan(platKey, pKey)"
@@ -17691,6 +17946,147 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
       </div>
     </div>
 
+    <!-- MODAL: CONFIGURAR ALIADO STREAMING Y TARIFAS ADAPTADAS POR PLATAFORMA -->
+    <div v-if="showResellerAllyModal && editingAllyReseller" class="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5 pt-16 sm:pt-6 pb-6 overflow-y-auto overscroll-contain bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+      <div class="bg-slate-900 border border-cyan-500/35 w-full max-w-2xl max-h-[92vh] overflow-y-auto overscroll-contain custom-scrollbar rounded-3xl p-5 sm:p-7 shadow-2xl relative space-y-5 text-xs">
+        <div class="flex justify-between items-start border-b border-slate-800 pb-4">
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-mono font-bold bg-cyan-500/15 text-cyan-300 px-2.5 py-0.5 rounded border border-cyan-500/30">
+                [{{ editingAllyReseller.id }}]
+              </span>
+              <h3 class="text-lg font-black text-white">Sistema Aliados Streaming · Tarifas Adaptadas</h3>
+            </div>
+            <p class="text-slate-400 mt-1">
+              Configura el nivel de aliado y precios mayoristas Streaming exclusivos para <strong class="text-white">{{ editingAllyReseller.name }}</strong>.
+            </p>
+          </div>
+          <button @click="showResellerAllyModal = false" type="button" class="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center font-bold cursor-pointer shrink-0">✕</button>
+        </div>
+
+        <form @submit.prevent="saveResellerAllyConfigFromAdmin" class="space-y-4">
+          <div class="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3">
+            <div>
+              <span class="font-black text-white text-sm block">Activar Programa Aliado Streaming</span>
+              <span class="text-[11px] text-slate-400">Aplica tarifas adaptadas sobre cuentas Streaming (mantiene gaming y físicos estándar).</span>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer">
+              <input type="checkbox" v-model="resellerAllyForm.enabled" class="sr-only peer">
+              <div class="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-500"></div>
+            </label>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              v-for="tier in ALLY_RESELLER_TIERS"
+              :key="tier.key"
+              type="button"
+              @click="onSelectAdminAllyTier(tier.key)"
+              :class="[
+                'p-3 rounded-2xl border text-left transition cursor-pointer',
+                resellerAllyForm.tier === tier.key && (resellerAllyForm.enabled || tier.key === 'estandar')
+                  ? 'bg-cyan-500/20 border-cyan-400 text-white shadow'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+              ]"
+            >
+              <strong class="block text-xs">{{ tier.name }}</strong>
+              <span class="text-[11px] font-mono text-emerald-400 font-bold">
+                {{ tier.discountPercent > 0 ? `-${tier.discountPercent}% Costo` : 'Base (0%)' }}
+              </span>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold uppercase text-slate-400 mb-1">Descuento Streaming Aliado (%)</label>
+              <input
+                v-model.number="resellerAllyForm.discountPercent"
+                type="number"
+                min="0"
+                max="45"
+                class="w-full bg-slate-950 border border-cyan-500/35 rounded-xl px-3.5 py-2.5 text-cyan-300 font-mono font-bold outline-none"
+              />
+            </div>
+            <div>
+              <label class="block font-bold uppercase text-slate-400 mb-1">Notas / Condiciones Aliado</label>
+              <input
+                v-model="resellerAllyForm.notes"
+                type="text"
+                placeholder="Ej: Volumen mensual +20 cuentas"
+                class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white outline-none"
+              />
+            </div>
+          </div>
+
+          <!-- Tarifas Adaptadas por Plataforma (Opcional override exacto) -->
+          <div class="bg-slate-950/90 border border-slate-800 rounded-2xl p-3.5 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <span class="font-black text-white uppercase text-[11px] block">Precios Adaptados por Plataforma</span>
+                <span class="text-[10px] text-slate-400">Deja vacío para calcular automáticamente (-{{ resellerAllyForm.discountPercent || 0 }}%) o fija un costo ARS exacto.</span>
+              </div>
+              <input
+                v-model="allyOverrideSearch"
+                type="text"
+                placeholder="Filtrar plataforma..."
+                class="bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-white outline-none"
+              />
+            </div>
+
+            <div class="max-h-60 overflow-y-auto custom-scrollbar space-y-2 pr-1">
+              <template v-for="(platData, pKey) in adminStore.pricingCatalog" :key="pKey">
+                <div
+                  v-if="!allyOverrideSearch || pKey.toLowerCase().includes(allyOverrideSearch.toLowerCase())"
+                  class="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5 space-y-1.5"
+                >
+                  <div class="font-black text-sky-300 text-xs">{{ platData.name || pKey }}</div>
+                  <div
+                    v-for="(plan, planKey) in platData.plans"
+                    :key="`${pKey}::${planKey}`"
+                    class="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-slate-950/80 px-2.5 py-1.5 rounded-lg border border-slate-800/80"
+                  >
+                    <div class="min-w-0">
+                      <span class="text-white font-bold">{{ plan.label }}</span>
+                      <span class="text-slate-500 font-mono ml-1.5">Base: ${{ Number(plan.providerCost || 0).toLocaleString() }}</span>
+                    </div>
+                    <div class="flex items-center gap-2 font-mono">
+                      <span class="text-emerald-400 text-[10px]">
+                        Auto: ${{ computeAllyStreamingPlanPricing(plan, pKey, planKey, { enabled: resellerAllyForm.enabled, tier: resellerAllyForm.tier, discountPercent: resellerAllyForm.discountPercent }).allyCost.toLocaleString() }}
+                      </span>
+                      <input
+                        v-model.number="resellerAllyForm.platformOverrides[`${pKey}::${planKey}`]"
+                        type="number"
+                        min="0"
+                        step="50"
+                        placeholder="Exacto ARS"
+                        class="w-24 bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-lg px-2 py-1 text-white text-[11px] outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="flex gap-3 pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              @click="showResellerAllyModal = false"
+              class="w-1/3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3 rounded-2xl cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              class="w-2/3 bg-gradient-to-r from-cyan-400 to-emerald-400 hover:brightness-110 text-slate-950 font-black py-3 rounded-2xl shadow cursor-pointer text-xs sm:text-sm"
+            >
+              🤝 Guardar Tarifas Aliado Streaming
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- MODAL: GESTIÓN DE CREDENCIALES MAESTRAS DE ADMINISTRADOR -->
     <div v-if="showAdminAuthModal" class="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5 pt-16 sm:pt-6 pb-6 overflow-y-auto overscroll-contain bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
       <div class="bg-slate-900 border border-amber-500/30 w-full max-w-md max-h-[90vh] overflow-y-auto overscroll-contain custom-scrollbar rounded-3xl p-6 shadow-2xl relative space-y-5 text-xs">
@@ -17821,22 +18217,73 @@ OFERTAS DESTACADAS HASTA EL DÍA 20/11/2026⚠️
             </div>
           </div>
 
-          <!-- Nivel de Precios -->
-          <div class="bg-slate-950/80 p-3 rounded-2xl border border-slate-800 space-y-3">
-            <span class="text-[11px] uppercase font-bold text-slate-400 tracking-wider block">Estructura de Precios (ARS)</span>
+          <!-- Nivel de Precios Oficial AR + Automático StreamePro -->
+          <div class="bg-slate-950/80 p-3.5 rounded-2xl border border-slate-800 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11px] uppercase font-bold text-slate-400 tracking-wider">Referencia Oficial Argentina (con Impuestos)</span>
+              <span class="text-[10px] font-mono text-rose-300 font-bold bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/25">
+                Final AR: ${{ Number(planEditLivePreview.officialFinalPrice || 0).toLocaleString() }} ARS
+              </span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Lista Oficial (Base ARS)</label>
+                <input v-model.number="planEditForm.officialBasePrice" type="number" min="0" step="100" class="w-full bg-slate-900 border border-slate-800 rounded-xl p-2 text-white font-mono outline-none">
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Carga Fiscal AR</label>
+                <select v-model.number="planEditForm.officialTaxRate" class="w-full bg-slate-900 border border-slate-800 rounded-xl p-2 text-white outline-none">
+                  <option :value="0.53">+53% Exterior (IVA 21% + Perc 32%)</option>
+                  <option :value="0.30">+30% Perc. Ganancias (c/ IVA inc.)</option>
+                  <option :value="0">0% Tarifa Local AR Final</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[10px] font-bold uppercase text-cyan-300 mb-1">Ahorro Obj. (%)</label>
+                <input v-model.number="planEditForm.targetDiscountPct" type="number" min="5" max="85" class="w-full bg-slate-900 border border-cyan-500/30 rounded-xl p-2 text-cyan-300 font-mono outline-none">
+              </div>
+            </div>
+          </div>
+
+          <!-- Nivel de Precios StreamePro -->
+          <div class="bg-slate-950/80 p-3.5 rounded-2xl border border-slate-800 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11px] uppercase font-bold text-slate-400 tracking-wider">Estructura de Precios Plataforma (ARS)</span>
+              <button
+                type="button"
+                @click="applyAutoPriceToEditForm"
+                class="px-2.5 py-1 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950 font-black text-[10px] cursor-pointer shadow"
+              >
+                ⚡ Calcular Automático (${{ Number(planEditLivePreview.autoClientPrice || 0).toLocaleString() }})
+              </button>
+            </div>
+
+            <label class="flex items-center gap-2 text-[11px] text-cyan-300 font-bold cursor-pointer select-none">
+              <input type="checkbox" v-model="planEditForm.autoPricing" class="accent-cyan-400">
+              <span>Mantener Precio Automático sincronizado al recalcular catálogo AR</span>
+            </label>
+
             <div class="grid grid-cols-3 gap-2.5">
               <div>
                 <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">1. Proveedor</label>
-                <input v-model="planEditForm.providerCost" type="number" min="0" step="50" class="w-full bg-slate-900 border border-slate-800 rounded-xl p-2 text-white font-mono outline-none" required>
+                <input v-model.number="planEditForm.providerCost" type="number" min="0" step="50" class="w-full bg-slate-900 border border-slate-800 rounded-xl p-2 text-white font-mono outline-none" required>
               </div>
               <div>
                 <label class="block text-[10px] font-bold uppercase text-emerald-400 mb-1">2. Revendedor</label>
-                <input v-model="planEditForm.resellerProfit" type="number" min="0" step="50" class="w-full bg-slate-900 border border-slate-800 rounded-xl p-2 text-emerald-400 font-mono outline-none" required>
+                <input v-model.number="planEditForm.resellerProfit" type="number" min="0" step="50" class="w-full bg-slate-900 border border-slate-800 rounded-xl p-2 text-emerald-400 font-mono outline-none" required>
               </div>
               <div>
                 <label class="block text-[10px] font-bold uppercase text-amber-400 mb-1">3. Precio Venta</label>
-                <input v-model="planEditForm.clientPrice" type="number" min="0" step="50" class="w-full bg-slate-900 border border-amber-500/40 rounded-xl p-2 text-amber-400 font-mono font-bold outline-none" required>
+                <input v-model.number="planEditForm.clientPrice" @input="planEditForm.autoPricing = false" type="number" min="0" step="50" class="w-full bg-slate-900 border border-amber-500/40 rounded-xl p-2 text-amber-400 font-mono font-bold outline-none" required>
               </div>
+            </div>
+
+            <div class="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/25 flex items-center justify-between text-[11px] font-mono">
+              <span class="text-slate-300">Ahorro mostrado al cliente vs Oficial AR:</span>
+              <strong class="text-emerald-300">
+                ${{ Math.max(0, Number(planEditLivePreview.officialFinalPrice || 0) - Number(planEditForm.autoPricing ? planEditLivePreview.autoClientPrice : planEditForm.clientPrice || 0)).toLocaleString() }} ARS
+                ({{ planEditLivePreview.officialFinalPrice > 0 ? Math.max(0, Math.round(((planEditLivePreview.officialFinalPrice - Number(planEditForm.autoPricing ? planEditLivePreview.autoClientPrice : planEditForm.clientPrice || 0)) / planEditLivePreview.officialFinalPrice) * 100)) : 0 }}% OFF)
+              </strong>
             </div>
           </div>
 

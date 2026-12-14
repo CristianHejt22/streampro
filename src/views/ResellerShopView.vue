@@ -618,12 +618,26 @@ const shareShopLink = () => {
                   <div class="flex items-center gap-1.5"><span class="text-emerald-400 font-bold">✓</span><span>SLA 30 Días Garantía</span></div>
                 </div>
 
-                <div class="bg-slate-950/90 rounded-2xl p-3 border border-slate-800 flex items-center justify-between">
+                <div class="bg-slate-950/90 rounded-2xl p-3 border border-slate-800 flex items-center justify-between gap-2">
                   <div>
-                    <span class="text-[9px] uppercase font-bold text-slate-400 block">Desde:</span>
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span class="text-[9px] uppercase font-bold text-slate-400">En la tienda desde:</span>
+                      <span
+                        v-if="getStreamingPlans(prod) && Object.values(getStreamingPlans(prod))[0]?.savingsPercent > 0"
+                        class="text-[9px] font-black font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                      >
+                        -{{ Object.values(getStreamingPlans(prod))[0].savingsPercent }}% OFF
+                      </span>
+                    </div>
+                    <div
+                      v-if="Object.values(getStreamingPlans(prod))[0]?.officialFinalPrice > getMinPrice(prod)"
+                      class="text-[10px] font-mono text-slate-500 line-through"
+                    >
+                      Oficial AR c/ imp.: ${{ Number(Object.values(getStreamingPlans(prod))[0].officialFinalPrice).toLocaleString() }} ARS
+                    </div>
                     <span class="text-xl font-black font-mono text-emerald-400">${{ getMinPrice(prod).toLocaleString() }} <span class="text-[10px] text-slate-400 font-bold">ARS</span></span>
                   </div>
-                  <span class="text-[10px] font-bold text-sky-300 bg-sky-500/10 px-2.5 py-1 rounded-xl border border-sky-500/20 font-mono">
+                  <span class="text-[10px] font-bold text-sky-300 bg-sky-500/10 px-2.5 py-1 rounded-xl border border-sky-500/20 font-mono shrink-0">
                     {{ Object.keys(getStreamingPlans(prod)).length }} Modalidades
                   </span>
                 </div>
@@ -945,12 +959,29 @@ const shareShopLink = () => {
               ]"
             >
               <div>
-                <div class="font-black text-sm text-white">{{ plan.label }}</div>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <div class="font-black text-sm text-white">{{ plan.label }}</div>
+                  <span
+                    v-if="plan.savingsPercent > 0"
+                    class="text-[9px] font-black font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                  >
+                    -{{ plan.savingsPercent }}% OFF
+                  </span>
+                </div>
                 <div class="text-[11px] text-slate-400 mt-0.5">✓ 30 Días de Cobertura con PIN Privado</div>
               </div>
-              <div class="text-right">
+              <div class="text-right shrink-0">
+                <div
+                  v-if="plan.officialFinalPrice > plan.clientPrice"
+                  class="text-[10px] text-slate-500 line-through font-mono"
+                >
+                  Oficial AR c/ imp.: ${{ Number(plan.officialFinalPrice).toLocaleString() }}
+                </div>
                 <div class="font-black text-base text-emerald-400 font-mono">${{ Number(plan.clientPrice || 0).toLocaleString() }} ARS</div>
-                <div class="text-[10px] text-slate-400 font-bold uppercase">Garantía SLA</div>
+                <div class="text-[10px] text-emerald-300 font-bold uppercase">
+                  <span v-if="plan.savingsAmount > 0">Ahorrás ${{ Number(plan.savingsAmount).toLocaleString() }}</span>
+                  <span v-else>Garantía SLA</span>
+                </div>
               </div>
             </div>
           </div>

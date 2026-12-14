@@ -5,9 +5,11 @@
   html {
     scroll-behavior: smooth;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    overflow-x: clip;
   }
   body {
     @apply bg-[#030712] text-slate-100 font-sans antialiased selection:bg-sky-500/30 selection:text-sky-200;
+    overflow-x: clip;
   }
 }
 

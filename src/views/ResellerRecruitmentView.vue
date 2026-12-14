@@ -42,6 +42,8 @@ const applicationForm = ref({
   city: '',
   storeName: '',
   interestCatalog: 'Todo el catálogo',
+  programType: 'general', // 'general' | 'streaming_ally'
+  preferredAllyTier: 'plata',
   experience: 'Quiero empezar desde cero',
   notes: ''
 })
@@ -92,6 +94,8 @@ const resetForm = () => {
     city: '',
     storeName: '',
     interestCatalog: 'Todo el catálogo',
+    programType: 'general',
+    preferredAllyTier: 'plata',
     experience: 'Quiero empezar desde cero',
     notes: ''
   }
@@ -892,6 +896,48 @@ const faqs = computed(() => {
                   <option value="Videojuegos Digitales PS3/PS4/PS5/PC">🎮 Videojuegos Digitales (PlayStation y PC)</option>
                   <option v-if="isPhysicalStoreActive" value="Tecnología Física en Dropshipping">📦 Dropshipping de Tecnología y Accesorios</option>
                 </select>
+              </div>
+
+              <!-- Sistema de Aliados de Revendedores Streaming -->
+              <div class="space-y-2 sm:col-span-2 bg-gradient-to-r from-cyan-950/35 via-slate-950 to-emerald-950/25 border border-cyan-500/35 rounded-2xl p-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span class="text-xs font-black text-cyan-300 flex items-center gap-1.5">
+                      <span>🤝</span> Modalidad de Programa Mayorista
+                    </span>
+                    <p class="text-[11px] text-slate-400 mt-0.5">
+                      Elige si ingresas como distribuidor general o como <strong class="text-emerald-300">Aliado de Streaming</strong> con tarifas adaptadas por plataforma.
+                    </p>
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    @click="applicationForm.programType = 'general'"
+                    :class="[
+                      'p-3 rounded-xl border text-left transition cursor-pointer',
+                      applicationForm.programType !== 'streaming_ally'
+                        ? 'bg-amber-500/15 border-amber-400 text-white'
+                        : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white'
+                    ]"
+                  >
+                    <span class="font-black text-xs block">🏪 Distribuidor Oficial</span>
+                    <span class="text-[10px] text-slate-400 block mt-0.5">Catálogo multi-rubro con precios mayoristas estándar y tienda propia.</span>
+                  </button>
+                  <button
+                    type="button"
+                    @click="applicationForm.programType = 'streaming_ally'"
+                    :class="[
+                      'p-3 rounded-xl border text-left transition cursor-pointer',
+                      applicationForm.programType === 'streaming_ally'
+                        ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-[0_0_15px_rgba(34,211,238,0.2)]'
+                        : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white'
+                    ]"
+                  >
+                    <span class="font-black text-xs text-cyan-300 block">🤝 Aliado Streaming (Tarifas Adaptadas)</span>
+                    <span class="text-[10px] text-slate-300 block mt-0.5">Descuento mayorista exclusivo (-10% a -22%) adaptado en cuentas Streaming.</span>
+                  </button>
+                </div>
               </div>
 
               <!-- Experiencia Previa -->

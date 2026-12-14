@@ -12,6 +12,7 @@ import { TRUST_METRICS } from '../services/customerReviewsData'
 import { computeReferrerRewardBreakdown, normalizePromoCode } from '../utils/marketing'
 import { parseComboDevices, formatComboDevicesLabel, calculateCustomComboQuote } from '../services/officialCombosData'
 import { getStreamingBrandMeta } from '../services/streamingBrandMeta'
+import { enrichStreamingPlanWithOfficialAR } from '../services/streamingPricingEngine'
 import { PUBLIC_GAMING_GENRE_CATEGORIES, matchesGamingCategoryFilter, resolveNormalizedGamingTaxonomy } from '../services/gamingTaxonomy'
 
 const SharePlaqueModal = defineAsyncComponent(() => import('../components/SharePlaqueModal.vue'))
@@ -2406,6 +2407,22 @@ watch(() => products.value?.length, (len) => {
     applyRouteParams()
   }
 })
+
+const getMinStreamingPlanSummary = (product) => {
+  const plansMap = getStreamingPlansDisplay(product)
+  const entries = Object.entries(plansMap || {})
+    .map(([pKey, plan]) => enrichStreamingPlanWithOfficialAR(plan, product?.platform || '', pKey))
+    .filter(p => Number(p?.clientPrice || 0) > 0)
+    .sort((a, b) => Number(a.clientPrice) - Number(b.clientPrice))
+  return entries[0] || {
+    clientPrice: getMinStreamingPrice(product),
+    officialFinalPrice: 0,
+    officialBasePrice: 0,
+    officialTaxLabel: '',
+    savingsAmount: 0,
+    savingsPercent: 0
+  }
+}
 
 const currentSelectedProductPlans = computed(() => {
   return getStreamingPlansDisplay(selectedProduct.value)
@@ -5898,17 +5915,38 @@ const submitOrder = async () => {
               </div>
             </div>
 
-            <!-- Bloque Precio de Referencia & Garantía -->
-            <div class="flex items-center justify-between bg-slate-950/90 rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-slate-800/80">
-              <div>
-                <span class="text-[9px] uppercase font-bold text-slate-400 block tracking-wider">
-                  Planes oficiales desde:
-                </span>
+            <!-- Bloque Precio de Referencia Oficial AR + Ahorro StreamePro -->
+            <div class="flex items-center justify-between gap-2 bg-slate-950/90 rounded-xl sm:rounded-2xl p-2.5 sm:p-3.5 border border-slate-800/80">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="text-[9px] uppercase font-bold text-slate-400 tracking-wider">
+                    Planes desde:
+                  </span>
+                  <span
+                    v-if="getMinStreamingPlanSummary(product).savingsPercent > 0"
+                    class="text-[9px] font-black font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                  >
+                    -{{ getMinStreamingPlanSummary(product).savingsPercent }}% OFF
+                  </span>
+                </div>
+                <div
+                  v-if="getMinStreamingPlanSummary(product).officialFinalPrice > getMinStreamingPrice(product)"
+                  class="text-[10px] font-mono text-slate-500 mt-0.5 truncate"
+                  :title="getMinStreamingPlanSummary(product).officialTaxLabel"
+                >
+                  Oficial AR c/ imp.: <span class="line-through">${{ Number(getMinStreamingPlanSummary(product).officialFinalPrice).toLocaleString() }}</span>
+                </div>
                 <div class="flex items-baseline gap-1 mt-0.5">
                   <span class="text-2xl font-black font-mono text-emerald-400">
                     ${{ getMinStreamingPrice(product).toLocaleString() }}
                   </span>
                   <span class="text-[10px] font-bold text-slate-400 font-mono">ARS/mes</span>
+                </div>
+                <div
+                  v-if="getMinStreamingPlanSummary(product).savingsAmount > 0"
+                  class="text-[10px] font-bold text-sky-300 mt-0.5"
+                >
+                  Ahorrás ${{ Number(getMinStreamingPlanSummary(product).savingsAmount).toLocaleString() }}/mes
                 </div>
               </div>
               <div class="text-right space-y-1">
@@ -8094,20 +8132,36 @@ const submitOrder = async () => {
                   <div v-if="selectedPlanKey === pKey" class="w-2 h-2 rounded-full bg-slate-950"></div>
                 </div>
                 <div>
-                  <div class="flex items-center gap-2">
+                  <div class="flex items-center gap-2 flex-wrap">
                     <span class="font-black text-sm text-white">{{ plan.label }}</span>
                     <span class="text-[10px] font-bold font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
                       {{ (plan.units && plan.units > 1) ? `📺 ${plan.units} Pantallas` : '📱 1 Pantalla' }}
+                    </span>
+                    <span
+                      v-if="plan.savingsPercent > 0"
+                      class="text-[9px] font-black font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                    >
+                      -{{ plan.savingsPercent }}% OFF
                     </span>
                   </div>
                   <div class="text-[11px] text-slate-400 mt-0.5">{{ getPlanFeatureHint(plan) }}</div>
                 </div>
               </div>
               <div class="text-right shrink-0">
+                <div
+                  v-if="plan.officialFinalPrice > plan.clientPrice"
+                  class="text-[10px] text-slate-500 line-through font-mono"
+                  :title="plan.officialTaxLabel"
+                >
+                  Oficial AR c/ imp.: ${{ Number(plan.officialFinalPrice || 0).toLocaleString() }}
+                </div>
                 <div class="font-black text-base text-brand-accent font-mono">
                   ${{ Number(plan.clientPrice || 0).toLocaleString() }} <span class="text-[10px] font-normal text-slate-400">ARS</span>
                 </div>
-                <div class="text-[10px] text-emerald-400 font-bold uppercase tracking-wider flex items-center justify-end gap-1">
+                <div v-if="plan.savingsAmount > 0" class="text-[10px] text-emerald-400 font-bold tracking-wider">
+                  ✓ Ahorrás ${{ Number(plan.savingsAmount || 0).toLocaleString() }}
+                </div>
+                <div v-else class="text-[10px] text-emerald-400 font-bold uppercase tracking-wider flex items-center justify-end gap-1">
                   <span>✓</span> Garantía 30d
                 </div>
               </div>
@@ -8188,11 +8242,23 @@ const submitOrder = async () => {
         <div class="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between bg-slate-950 p-4 rounded-2xl border border-slate-800">
           <div>
             <p class="text-xs text-slate-400 font-medium">Modalidad seleccionada:</p>
-            <div class="flex items-baseline gap-1 mt-0.5">
+            <div
+              v-if="currentSelectedProductPlans[selectedPlanKey]?.officialFinalPrice > currentSelectedProductPlans[selectedPlanKey]?.clientPrice"
+              class="text-[11px] font-mono text-slate-500 mt-0.5"
+            >
+              Oficial AR c/ imp.: <span class="line-through">${{ Number(currentSelectedProductPlans[selectedPlanKey]?.officialFinalPrice || 0).toLocaleString() }} ARS</span>
+            </div>
+            <div class="flex items-baseline gap-1.5 mt-0.5 flex-wrap">
               <span class="text-2xl font-black text-brand-accent font-mono">
                 ${{ Number(currentSelectedProductPlans[selectedPlanKey]?.clientPrice || 0).toLocaleString() }}
               </span>
               <span class="text-xs text-slate-400 font-normal font-mono">ARS/mes</span>
+              <span
+                v-if="currentSelectedProductPlans[selectedPlanKey]?.savingsAmount > 0"
+                class="text-[10px] font-black font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+              >
+                Ahorrás ${{ Number(currentSelectedProductPlans[selectedPlanKey]?.savingsAmount || 0).toLocaleString() }} ({{ currentSelectedProductPlans[selectedPlanKey]?.savingsPercent }}% OFF)
+              </span>
             </div>
             <p class="text-[10px] text-emerald-400 font-bold mt-0.5">🛡️ Garantía de reposición 30 días</p>
           </div>

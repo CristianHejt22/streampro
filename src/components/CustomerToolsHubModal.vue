@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { useAdminStore, OFFICIAL_PROVIDER_WHATSAPP } from '../store/admin'
 import { useCartStore } from '../store/cart'
 import { useToastStore } from '../store/toast'
+import { enrichStreamingPlanWithOfficialAR, resolveOfficialArgentinaPlanRef } from '../services/streamingPricingEngine'
 
 const props = defineProps({
   modelValue: {
@@ -65,15 +66,22 @@ const selectedServiceMap = ref({
   gaming_ps4: false
 })
 
-const resolveStreamingLivePrice = (platformKey, fallbackPrice) => {
+const resolveStreamingLivePricing = (platformKey, fallbackPrice) => {
   const entry = adminStore.pricingCatalog?.[platformKey]
   const plans = entry?.plans || {}
   const preferredPlanKey = plans['1_perfil']
     ? '1_perfil'
-    : (Object.keys(plans).find(k => Number(plans[k]?.units) === 1) || Object.keys(plans)[0])
-  const planData = preferredPlanKey ? plans[preferredPlanKey] : null
-  const price = Number(planData?.clientPrice || 0)
-  return price > 0 ? price : fallbackPrice
+    : (Object.keys(plans).find(k => Number(plans[k]?.units) === 1) || Object.keys(plans)[0] || '1_perfil')
+  const planData = plans[preferredPlanKey] || { clientPrice: fallbackPrice, units: 1 }
+  const enriched = enrichStreamingPlanWithOfficialAR(planData, platformKey, preferredPlanKey)
+  const storePrice = Number(enriched?.clientPrice || 0) > 0 ? Number(enriched.clientPrice) : fallbackPrice
+  const officialRef = resolveOfficialArgentinaPlanRef(platformKey, preferredPlanKey, planData)
+  const officialPrice = Number(enriched?.officialFinalPrice || officialRef.officialFinalPrice || fallbackPrice * 1.53)
+  return {
+    storePrice,
+    officialPrice,
+    taxLabel: enriched?.officialTaxLabel || officialRef.officialTaxLabel || '+53% Imp. AR'
+  }
 }
 
 const resolveAverageGamingPrice = (platformKeyword, fallbackPrice) => {
@@ -97,7 +105,6 @@ const availableServices = computed(() => {
       platformKey: 'Netflix',
       category: 'streaming',
       icon: '🎬',
-      officialPrice: 24800,
       fallbackPrice: 8500,
       tag: '1 Perfil UHD 4K'
     },
@@ -108,7 +115,6 @@ const availableServices = computed(() => {
       platformKey: 'Disney+',
       category: 'streaming',
       icon: '🍿',
-      officialPrice: 21500,
       fallbackPrice: 7200,
       tag: 'Deportes en Vivo'
     },
@@ -119,7 +125,6 @@ const availableServices = computed(() => {
       platformKey: 'Max',
       category: 'streaming',
       icon: '⚡',
-      officialPrice: 19200,
       fallbackPrice: 6000,
       tag: 'Warner & HBO'
     },
@@ -130,7 +135,6 @@ const availableServices = computed(() => {
       platformKey: 'Spotify',
       category: 'streaming',
       icon: '🎵',
-      officialPrice: 11800,
       fallbackPrice: 3800,
       tag: 'Sin Anuncios'
     },
@@ -141,7 +145,6 @@ const availableServices = computed(() => {
       platformKey: 'YouTube Premium',
       category: 'streaming',
       icon: '▶️',
-      officialPrice: 13500,
       fallbackPrice: 4400,
       tag: 'Fondo & Sin Ads'
     },
@@ -152,15 +155,19 @@ const availableServices = computed(() => {
       platformKey: 'Prime Video',
       category: 'streaming',
       icon: '📺',
-      officialPrice: 9900,
       fallbackPrice: 4200,
       tag: 'Series Exclusivas'
     }
-  ].map(def => ({
-    ...def,
-    storePrice: resolveStreamingLivePrice(def.platformKey, def.fallbackPrice),
-    selected: Boolean(selectedServiceMap.value[def.id])
-  }))
+  ].map(def => {
+    const live = resolveStreamingLivePricing(def.platformKey, def.fallbackPrice)
+    return {
+      ...def,
+      officialPrice: live.officialPrice,
+      storePrice: live.storePrice,
+      taxLabel: live.taxLabel,
+      selected: Boolean(selectedServiceMap.value[def.id])
+    }
+  })
 
   return [
     ...streamingDefs,
@@ -571,7 +578,7 @@ const copyText = (txt, msg) => {
             <span>🧮</span>
             <span>Calculadora</span>
             <span class="text-[8px] sm:text-[9px] px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-black border border-emerald-500/30">
-              -68%
+              -{{ savingsPercentage }}%
             </span>
           </button>
 
@@ -635,7 +642,7 @@ const copyText = (txt, msg) => {
                   <span>💡</span> ¿Cuánto gastas hoy vs en StreamePro?
                 </h4>
                 <p class="text-[11px] sm:text-xs text-slate-300 mt-0.5">
-                  En Argentina, las tarjetas bancarias suman un <strong>60% de impuestos</strong>. En StreamePro abonas en pesos finales sin recargos.
+                  En Argentina, las tarjetas suman <strong>IVA 21% + Perc. Ganancias 30% + IIBB (~53% imp. AR)</strong>. En StreamePro pagas pesos finales sin sorpresas.
                 </p>
               </div>
               <div class="grid grid-cols-2 gap-2 w-full sm:w-auto shrink-0">
@@ -706,11 +713,11 @@ const copyText = (txt, msg) => {
               <div class="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4 text-left items-center">
                 <!-- Tarjeta 1: Precio Oficial Banco -->
                 <div class="p-2.5 sm:p-3.5 rounded-xl sm:rounded-2xl bg-slate-900/80 border border-white/[0.06]">
-                  <span class="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-400 line-clamp-1">Oficial (+60% imp.)</span>
+                  <span class="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-400 line-clamp-1">Oficial AR (c/ imp.)</span>
                   <div class="text-base sm:text-2xl font-black text-red-400 font-mono mt-0.5 sm:mt-1">
                     ${{ totalOfficialMonthly.toLocaleString('es-AR') }} <span class="text-[10px] sm:text-xs font-normal text-slate-400">/mes</span>
                   </div>
-                  <span class="text-[9px] sm:text-[10px] text-slate-500 block mt-0.5 line-clamp-1">Con recargos bancarios</span>
+                  <span class="text-[9px] sm:text-[10px] text-slate-500 block mt-0.5 line-clamp-1">IVA 21% + Perc. AR inc.</span>
                 </div>
 
                 <!-- Tarjeta 2: Precio StreamePro -->

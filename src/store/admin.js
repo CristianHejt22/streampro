@@ -53,6 +53,15 @@ import { CLEAN_PRICING_CATALOG, createStarterAccountForPlatform, getCleanStarter
 import { getFreshOfficialCombos, calculatePackageFromCatalog } from '../services/officialCombosData'
 import { INITIAL_CUSTOMER_REVIEWS, getFreshCustomerReviews } from '../services/customerReviewsData'
 import { STREAMING_BRAND_METADATA, getStreamingBrandMeta } from '../services/streamingBrandMeta'
+import {
+  ALLY_RESELLER_TIERS,
+  OFFICIAL_AR_STREAMING_PRICES,
+  resolveOfficialArgentinaPlanRef,
+  computeAutoStreamingPlanPricing,
+  enrichStreamingPlanWithOfficialAR,
+  enrichPricingCatalogWithOfficialAR,
+  computeAllyStreamingPlanPricing
+} from '../services/streamingPricingEngine'
 import { 
   initFirebase, 
   saveStreamingOrderToFirebase, 
@@ -153,11 +162,16 @@ function notifyIncomingAdminItem(kind, item, { allowStale = false } = {}) {
   }
   if (kind === 'support_ticket') {
     const isGameReq = item.type === 'game_request'
-    const title = isGameReq ? '🎮 Consulta Manual de Juego' : '🆘 Nuevo Reporte de Soporte'
+    const isLiveChat = item.type === 'live_chat'
+    const title = isGameReq
+      ? '🎮 Consulta Manual de Juego'
+      : isLiveChat
+        ? '💬 Nuevo Mensaje en Chat en Vivo'
+        : '🆘 Nuevo Reporte de Soporte'
     return sendLocalNotification(title, {
-      body: `${item.clientName || 'Cliente'}: ${item.subject || item.requestedGame || 'Soporte Técnico'}`.slice(0, 140),
+      body: `${item.clientName || 'Cliente'}: ${item.lastMessageText || item.message || item.subject || item.requestedGame || 'Soporte Técnico'}`.slice(0, 140),
       tag: `spro-tck-${id || Date.now()}`,
-      feedId: id ? `tck-${id}` : '',
+      feedId: id ? `tck-${id}-${(item.messages?.length || 1)}` : '',
       category: 'support',
       tone: 'support',
       url: '/admin?tab=orders'
@@ -1597,7 +1611,7 @@ export function sanitizePricingCatalog(catalog = {}) {
     }
   }
 
-  return sanitized
+  return enrichPricingCatalogWithOfficialAR(sanitized)
 }
 
 export const useAdminStore = defineStore('admin', {
@@ -2832,7 +2846,7 @@ export const useAdminStore = defineStore('admin', {
         }
       })
 
-      // Escucha en tiempo real de tickets de soporte y reportes de clientes
+      // Escucha en tiempo real de tickets de soporte, reportes de clientes y chat en vivo
       listenToSupportTickets((remoteTickets) => {
         if (!remoteTickets || remoteTickets.length === 0) return
         let updated = false
@@ -2844,9 +2858,27 @@ export const useAdminStore = defineStore('admin', {
             if (rem.status !== 'Resuelto') {
               notifyIncomingAdminItem('support_ticket', rem)
             }
-          } else if (this.supportTickets[idx].status !== rem.status || this.supportTickets[idx].updatedAt !== rem.updatedAt) {
-            this.supportTickets[idx] = { ...this.supportTickets[idx], ...rem }
-            updated = true
+          } else {
+            const loc = this.supportTickets[idx]
+            const locMsgsLen = Array.isArray(loc.messages) ? loc.messages.length : 0
+            const remMsgsLen = Array.isArray(rem.messages) ? rem.messages.length : 0
+            const hasNewUpdate =
+              loc.status !== rem.status ||
+              loc.updatedAt !== rem.updatedAt ||
+              loc.lastMessageAt !== rem.lastMessageAt ||
+              remMsgsLen > locMsgsLen
+
+            if (hasNewUpdate) {
+              const mergedMessages = remMsgsLen >= locMsgsLen ? rem.messages : loc.messages
+              this.supportTickets[idx] = { ...loc, ...rem, messages: mergedMessages }
+              updated = true
+              if (remMsgsLen > locMsgsLen && Array.isArray(rem.messages)) {
+                const lastMsg = rem.messages[rem.messages.length - 1]
+                if (lastMsg && lastMsg.senderRole !== 'admin') {
+                  notifyIncomingAdminItem('support_ticket', { ...rem, lastMessageText: lastMsg.text }, { allowStale: true })
+                }
+              }
+            }
           }
         })
         if (updated) {
@@ -3899,12 +3931,13 @@ export const useAdminStore = defineStore('admin', {
       if (!this.pricingCatalog[platform].plans?.[planKey]) return { error: 'Plan no encontrado' }
       
       const currentPlan = this.pricingCatalog[platform].plans[planKey]
-      const updatedPlan = { 
-        ...currentPlan, 
-        ...planData, 
-        isCustomPrice: true,
+      const mergedRaw = {
+        ...currentPlan,
+        ...planData,
+        isCustomPrice: planData?.autoPricing ? false : true,
         updatedAt: Date.now()
       }
+      const updatedPlan = enrichStreamingPlanWithOfficialAR(mergedRaw, platform, planKey)
 
       this.pricingCatalog = {
         ...this.pricingCatalog,
@@ -3917,7 +3950,8 @@ export const useAdminStore = defineStore('admin', {
         }
       }
       this.persist(DB_KEYS.PRICING_CATALOG)
-      return { success: true }
+      this.persistStoreSettings()
+      return { success: true, plan: updatedPlan }
     },
 
     updatePlatformInfo({ platformKey, data }) {
@@ -3930,6 +3964,7 @@ export const useAdminStore = defineStore('admin', {
         }
       }
       this.persist(DB_KEYS.PRICING_CATALOG)
+      this.persistStoreSettings()
       return { success: true }
     },
 
@@ -3937,7 +3972,11 @@ export const useAdminStore = defineStore('admin', {
       if (!this.pricingCatalog[platform]) return { error: 'Plataforma no encontrada' }
       const plat = this.pricingCatalog[platform]
       const currentPlans = plat.plans || {}
-      const newPlan = { ...planData, isCustomPrice: true, updatedAt: Date.now() }
+      const newPlan = enrichStreamingPlanWithOfficialAR(
+        { ...planData, isCustomPrice: planData?.autoPricing ? false : true, updatedAt: Date.now() },
+        platform,
+        planKey
+      )
       this.pricingCatalog = {
         ...this.pricingCatalog,
         [platform]: {
@@ -3949,7 +3988,8 @@ export const useAdminStore = defineStore('admin', {
         }
       }
       this.persist(DB_KEYS.PRICING_CATALOG)
-      return { success: true }
+      this.persistStoreSettings()
+      return { success: true, plan: newPlan }
     },
 
     deletePricingPlan({ platform, planKey }) {
@@ -3965,7 +4005,59 @@ export const useAdminStore = defineStore('admin', {
         }
       }
       this.persist(DB_KEYS.PRICING_CATALOG)
+      this.persistStoreSettings()
       return { success: true }
+    },
+
+    /**
+     * Recalcula automáticamente precios de plataforma vs Oficial Argentina c/ impuestos.
+     * - Si `forceAuto` es true (o el plan tiene `autoPricing: true`), ajusta `clientPrice` y `resellerProfit`.
+     * - Si `platformKey` se pasa, aplica solo a esa plataforma.
+     */
+    recalculateAllStreamingPricing({ forceAuto = false, platformKey = '', targetDiscountPct = null } = {}) {
+      const catalog = this.pricingCatalog || {}
+      const nextCatalog = { ...catalog }
+      let updatedCount = 0
+      let totalPlans = 0
+
+      Object.keys(nextCatalog).forEach(pKey => {
+        if (platformKey && pKey !== platformKey) return
+        const plat = nextCatalog[pKey]
+        if (!plat || typeof plat !== 'object' || !plat.plans) return
+        const nextPlans = {}
+        Object.keys(plat.plans).forEach(planKey => {
+          totalPlans++
+          const rawPlan = plat.plans[planKey]
+          if (forceAuto || rawPlan?.autoPricing) {
+            const calc = computeAutoStreamingPlanPricing({
+              platformKey: pKey,
+              planKey,
+              plan: rawPlan,
+              targetDiscountPct
+            })
+            nextPlans[planKey] = enrichStreamingPlanWithOfficialAR({
+              ...rawPlan,
+              autoPricing: true,
+              isCustomPrice: false,
+              targetDiscountPct: Number.isFinite(Number(targetDiscountPct)) && targetDiscountPct !== null
+                ? Number(targetDiscountPct)
+                : (rawPlan.targetDiscountPct ?? calc.defaultTargetDiscountPct),
+              clientPrice: calc.autoClientPrice,
+              resellerProfit: calc.autoResellerProfit,
+              updatedAt: Date.now()
+            }, pKey, planKey)
+            updatedCount++
+          } else {
+            nextPlans[planKey] = enrichStreamingPlanWithOfficialAR(rawPlan, pKey, planKey)
+          }
+        })
+        nextCatalog[pKey] = { ...plat, plans: nextPlans }
+      })
+
+      this.pricingCatalog = nextCatalog
+      this.persist(DB_KEYS.PRICING_CATALOG)
+      this.persistStoreSettings()
+      return { success: true, updatedCount, totalPlans }
     },
 
     addPlatform({ key, name, plans, description = '', badge = '', deliveryBadge = '', highlights = [], warranty = '', imageUrl = '' }) {
@@ -5018,6 +5110,42 @@ export const useAdminStore = defineStore('admin', {
       return { success: true, shopConfig: res.shopConfig, reseller: res }
     },
 
+    updateResellerAllyConfig(resellerId, allyPayload = {}) {
+      const res = this.resellers.find(r => r.id === resellerId)
+      if (!res) return { error: 'Revendedor no encontrado' }
+      const tierKey = String(allyPayload.tier || res.allyConfig?.tier || 'plata').toLowerCase()
+      const tierDef = ALLY_RESELLER_TIERS[tierKey] || ALLY_RESELLER_TIERS.plata
+      const enabled = allyPayload.enabled !== undefined ? Boolean(allyPayload.enabled) : Boolean(res.allyConfig?.enabled)
+      const discountPct = allyPayload.discountPercent !== undefined && allyPayload.discountPercent !== ''
+        ? Math.min(45, Math.max(0, Number(allyPayload.discountPercent)))
+        : (enabled ? (allyPayload.tier && ALLY_RESELLER_TIERS[tierKey] ? tierDef.discountPercent : Number(res.allyConfig?.discountPercent ?? tierDef.discountPercent)) : 0)
+
+      res.allyConfig = {
+        enabled,
+        tier: enabled ? tierKey : 'estandar',
+        discountPercent: discountPct,
+        platformOverrides: allyPayload.platformOverrides !== undefined
+          ? { ...(allyPayload.platformOverrides || {}) }
+          : { ...(res.allyConfig?.platformOverrides || {}) },
+        notes: allyPayload.notes !== undefined ? String(allyPayload.notes || '').trim() : (res.allyConfig?.notes || ''),
+        activatedAt: enabled ? (res.allyConfig?.activatedAt || new Date().toISOString()) : (res.allyConfig?.activatedAt || null),
+        updatedAt: new Date().toISOString()
+      }
+
+      this.persist(DB_KEYS.RESELLERS)
+      saveResellerToFirebase(res).catch(() => {})
+
+      try {
+        const resellerStore = useResellerStore()
+        if (resellerStore && resellerStore.activeResellerId === res.id && resellerStore.sessionUser) {
+          resellerStore.sessionUser = { ...resellerStore.sessionUser, allyConfig: res.allyConfig }
+          resellerStore.persist()
+        }
+      } catch {}
+
+      return { success: true, allyConfig: res.allyConfig, reseller: res }
+    },
+
     toggleResellerPhysicalStore(resellerId) {
       const res = this.resellers.find(r => r.id === resellerId)
       if (!res) return { error: 'Distribuidor no encontrado' }
@@ -5970,6 +6098,8 @@ export const useAdminStore = defineStore('admin', {
         city: applicationData.city?.trim() || '',
         storeName: applicationData.storeName?.trim() || '',
         experience: applicationData.experience || 'Quiero empezar desde cero',
+        programType: applicationData.programType || 'general',
+        preferredAllyTier: applicationData.preferredAllyTier || 'plata',
         notes: applicationData.notes?.trim() || '',
         status: 'pending', // 'pending' | 'approved' | 'rejected'
         submittedAt: new Date().toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
@@ -6101,6 +6231,10 @@ export const useAdminStore = defineStore('admin', {
       const username = customData.username?.trim().toLowerCase() || baseUser
       const fallbackAlias = `${(app.fullName || 'DIST').split(' ')[0].toUpperCase().replace(/[^A-Z0-9]/g, '') || 'DIST'}.PAGOS.MP`
 
+      const isStreamingAllyApp = app.programType === 'streaming_ally' || Boolean(customData.allyConfig?.enabled)
+      const allyTierKey = String(customData.allyConfig?.tier || app.preferredAllyTier || 'plata').toLowerCase()
+      const allyTierDef = ALLY_RESELLER_TIERS[allyTierKey] || ALLY_RESELLER_TIERS.plata
+
       const newReseller = {
         id: newResellerId,
         name: app.fullName,
@@ -6116,7 +6250,24 @@ export const useAdminStore = defineStore('admin', {
         cuit: customData.cuit?.trim() || '20-00000000-0',
         email: app.email?.trim() || '',
         balance: 0,
-        walletHistory: []
+        walletHistory: [],
+        allyConfig: isStreamingAllyApp
+          ? {
+              enabled: true,
+              tier: allyTierDef.key,
+              discountPercent: customData.allyConfig?.discountPercent ?? allyTierDef.discountPercent,
+              platformOverrides: {},
+              notes: 'Alta automática como Aliado Streaming',
+              activatedAt: new Date().toISOString()
+            }
+          : {
+              enabled: false,
+              tier: 'estandar',
+              discountPercent: 0,
+              platformOverrides: {},
+              notes: '',
+              activatedAt: null
+            }
       }
 
       const publicCreatedSummary = {
@@ -8191,7 +8342,7 @@ export const useAdminStore = defineStore('admin', {
     },
 
     // ==========================================
-    // TICKETS DE SOPORTE / REPORTES DE FALLA Y CONSULTAS MANUALES
+    // TICKETS DE SOPORTE / REPORTES DE FALLA, PEDIDOS MANUALES Y CHAT EN VIVO
     // ==========================================
     createSupportTicket({
       orderId = '',
@@ -8207,27 +8358,50 @@ export const useAdminStore = defineStore('admin', {
       sourceRole = 'client',
       requestedGame = '',
       requestedPlatform = '',
-      requestedLicense = ''
+      requestedLicense = '',
+      sessionKey = ''
     }) {
+      const nowIso = new Date().toISOString()
+      const cleanMsg = String(message || '').trim()
+      const roleNormalized = sourceRole || 'client'
+      const resolvedName = clientName || (roleNormalized === 'reseller' ? (resellerName || 'Revendedor') : 'Cliente')
+      const initialMessages = cleanMsg
+        ? [{
+            id: `MSG-${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 90 + 10)}`,
+            senderRole: roleNormalized,
+            senderName: resolvedName,
+            text: cleanMsg,
+            createdAt: nowIso,
+            timeLabel: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          }]
+        : []
+
       const ticket = {
         id: `TCK-${Date.now().toString().slice(-5)}${Math.floor(Math.random() * 90 + 10)}`,
         type: type || 'support',
-        sourceRole: sourceRole || 'client',
+        sourceRole: roleNormalized,
+        sessionKey: String(sessionKey || '').trim(),
         orderId: orderId || '',
-        clientNumber: clientNumber || (sourceRole === 'reseller' ? resellerId : 'CLI'),
-        clientName: clientName || (sourceRole === 'reseller' ? (resellerName || 'Revendedor') : 'Cliente'),
+        clientNumber: clientNumber || (roleNormalized === 'reseller' ? resellerId : 'CLI'),
+        clientName: resolvedName,
         phone: phone || '',
         category: category || 'general',
-        subject: subject || (type === 'game_request' ? `Consulta / Pedido Manual: ${requestedGame || 'Juego'}` : 'Soporte Técnico'),
+        subject: subject || (type === 'game_request' ? `Consulta / Pedido Manual: ${requestedGame || 'Juego'}` : (type === 'live_chat' ? 'Chat en Vivo Soporte' : 'Soporte Técnico')),
         requestedGame: requestedGame || '',
         requestedPlatform: requestedPlatform || '',
         requestedLicense: requestedLicense || '',
-        message: message || '',
+        message: cleanMsg,
+        lastMessageText: cleanMsg,
+        messages: initialMessages,
         resellerId: resellerId || 'DIRECT',
         resellerName: resellerName || '',
-        status: 'Pendiente',
+        status: type === 'live_chat' ? 'En Chat' : 'Pendiente',
         adminReply: '',
-        createdAt: new Date().toISOString(),
+        unreadByAdmin: roleNormalized !== 'admin' ? initialMessages.length : 0,
+        unreadByClient: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastMessageAt: nowIso,
         dateLabel: new Date().toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
       }
       if (!Array.isArray(this.supportTickets)) this.supportTickets = []
@@ -8237,29 +8411,204 @@ export const useAdminStore = defineStore('admin', {
 
       // Enviar alerta al Bot de Telegram y registrar notificación en navegador
       sendNotifyGateway({ supportTicket: ticket }).catch(err => {
-        console.warn('Aviso Telegram ticket de soporte:', err)
+        console.warn('Aviso Telegram ticket/chat soporte:', err)
       })
       notifyIncomingAdminItem('support_ticket', ticket, { allowStale: true })
 
-      if (sourceRole !== 'reseller' && resellerId && resellerId !== 'DIRECT') {
+      if (roleNormalized !== 'reseller' && resellerId && resellerId !== 'DIRECT') {
         const isGameReq = ticket.type === 'game_request'
         this.sendAlertToReseller({
           resellerId,
           clientNumber: ticket.clientNumber,
           clientName: ticket.clientName,
           type: isGameReq ? 'game_inquiry' : 'support_ticket',
-          title: isGameReq ? `🎮 Consulta Manual de Juego (${ticket.requestedGame || ticket.subject})` : `🆘 Reporte de Soporte (${ticket.subject})`,
+          title: isGameReq ? `🎮 Consulta Manual de Juego (${ticket.requestedGame || ticket.subject})` : (type === 'live_chat' ? `💬 Chat en Vivo (${ticket.clientName})` : `🆘 Reporte de Soporte (${ticket.subject})`),
           message: `${ticket.clientName}: ${ticket.message}`.slice(0, 220)
         })
       }
       return { success: true, ticket }
     },
+    sendSupportChatMessage({
+      ticketId = '',
+      senderRole = 'client',
+      senderName = 'Cliente',
+      phone = '',
+      clientNumber = '',
+      resellerId = 'DIRECT',
+      resellerName = '',
+      category = 'general',
+      subject = 'Chat en Vivo Soporte',
+      text = '',
+      type = 'live_chat',
+      sessionKey = '',
+      orderId = ''
+    }) {
+      const cleanText = String(text || '').trim()
+      if (!cleanText) return { error: 'Mensaje vacío' }
+
+      if (!ticketId) {
+        return this.createSupportTicket({
+          orderId,
+          clientNumber,
+          clientName: senderName,
+          phone,
+          category,
+          subject,
+          message: cleanText,
+          resellerId,
+          resellerName,
+          type: type || 'live_chat',
+          sourceRole: senderRole || 'client',
+          sessionKey
+        })
+      }
+
+      const t = (this.supportTickets || []).find(x => x.id === ticketId)
+      if (!t) {
+        return this.createSupportTicket({
+          orderId,
+          clientNumber,
+          clientName: senderName,
+          phone,
+          category,
+          subject,
+          message: cleanText,
+          resellerId,
+          resellerName,
+          type: type || 'live_chat',
+          sourceRole: senderRole || 'client',
+          sessionKey
+        })
+      }
+
+      if (!Array.isArray(t.messages)) {
+        t.messages = t.message
+          ? [{
+              id: `MSG-INIT-${t.id}`,
+              senderRole: t.sourceRole || 'client',
+              senderName: t.clientName || 'Cliente',
+              text: t.message,
+              createdAt: t.createdAt || new Date().toISOString(),
+              timeLabel: t.dateLabel || ''
+            }]
+          : []
+        if (t.adminReply) {
+          t.messages.push({
+            id: `MSG-ADM-${t.id}`,
+            senderRole: 'admin',
+            senderName: 'Soporte StreamePro',
+            text: t.adminReply,
+            createdAt: t.resolvedAt || t.updatedAt || new Date().toISOString(),
+            timeLabel: ''
+          })
+        }
+      }
+
+      const nowIso = new Date().toISOString()
+      const msgObj = {
+        id: `MSG-${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 90 + 10)}`,
+        senderRole: senderRole || 'client',
+        senderName: senderName || (senderRole === 'admin' ? 'Soporte Oficial StreamePro' : 'Cliente'),
+        text: cleanText,
+        createdAt: nowIso,
+        timeLabel: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      }
+
+      t.messages.push(msgObj)
+      t.lastMessageText = cleanText
+      t.lastMessageAt = nowIso
+      t.updatedAt = nowIso
+      if (phone && !t.phone) t.phone = phone
+
+      if (senderRole === 'admin') {
+        t.adminReply = cleanText
+        if (t.status === 'Pendiente') t.status = 'En Chat'
+        t.unreadByAdmin = 0
+        t.unreadByClient = Number(t.unreadByClient || 0) + 1
+      } else {
+        t.status = t.status === 'Resuelto' ? 'En Chat' : (t.status || 'En Chat')
+        t.unreadByClient = 0
+        t.unreadByAdmin = Number(t.unreadByAdmin || 0) + 1
+      }
+
+      this.persist(DB_KEYS.SUPPORT_TICKETS)
+      saveSupportTicketToFirebase(t).catch(() => {})
+
+      if (senderRole !== 'admin') {
+        sendNotifyGateway({
+          supportTicket: {
+            ...t,
+            message: `[CHAT EN VIVO] ${cleanText}`
+          }
+        }).catch(() => {})
+        notifyIncomingAdminItem('support_ticket', { ...t, lastMessageText: cleanText }, { allowStale: true })
+      } else if (t.resellerId && t.resellerId !== 'DIRECT') {
+        this.sendAlertToReseller({
+          resellerId: t.resellerId,
+          clientNumber: t.clientNumber || t.resellerId,
+          clientName: t.clientName || 'Admin',
+          type: 'admin_reply',
+          title: `💬 Respuesta Chat #${t.id}`,
+          message: cleanText.slice(0, 220)
+        })
+      }
+
+      return { success: true, ticket: t, message: msgObj }
+    },
+    markSupportChatRead(ticketId, readerRole = 'client') {
+      const t = (this.supportTickets || []).find(x => x.id === ticketId)
+      if (!t) return false
+      let changed = false
+      if (readerRole === 'admin' && Number(t.unreadByAdmin || 0) > 0) {
+        t.unreadByAdmin = 0
+        changed = true
+      } else if (readerRole !== 'admin' && Number(t.unreadByClient || 0) > 0) {
+        t.unreadByClient = 0
+        changed = true
+      }
+      if (changed) {
+        this.persist(DB_KEYS.SUPPORT_TICKETS)
+        saveSupportTicketToFirebase(t).catch(() => {})
+      }
+      return changed
+    },
     resolveSupportTicket(ticketId, adminReply = '') {
       const t = (this.supportTickets || []).find(x => x.id === ticketId)
       if (!t) return { error: 'Ticket no encontrado' }
+      const cleanReply = String(adminReply || '').trim()
+      const nowIso = new Date().toISOString()
       t.status = 'Resuelto'
-      t.adminReply = String(adminReply || '').trim()
-      t.resolvedAt = new Date().toISOString()
+      t.adminReply = cleanReply || t.adminReply || 'Atendido por Soporte Oficial.'
+      t.resolvedAt = nowIso
+      t.updatedAt = nowIso
+      t.unreadByAdmin = 0
+
+      if (cleanReply) {
+        if (!Array.isArray(t.messages)) {
+          t.messages = t.message
+            ? [{
+                id: `MSG-INIT-${t.id}`,
+                senderRole: t.sourceRole || 'client',
+                senderName: t.clientName || 'Cliente',
+                text: t.message,
+                createdAt: t.createdAt || nowIso,
+                timeLabel: t.dateLabel || ''
+              }]
+            : []
+        }
+        t.messages.push({
+          id: `MSG-${Date.now().toString().slice(-6)}`,
+          senderRole: 'admin',
+          senderName: 'Soporte Oficial StreamePro',
+          text: cleanReply,
+          createdAt: nowIso,
+          timeLabel: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        })
+        t.lastMessageText = cleanReply
+        t.lastMessageAt = nowIso
+        t.unreadByClient = Number(t.unreadByClient || 0) + 1
+      }
+
       this.persist(DB_KEYS.SUPPORT_TICKETS)
       saveSupportTicketToFirebase(t).catch(() => {})
       if (t.resellerId && t.resellerId !== 'DIRECT' && t.adminReply) {
@@ -9113,6 +9462,19 @@ export const useResellerStore = defineStore('reseller', {
       }
     },
 
+    getActiveAllyConfig() {
+      const adminStore = useAdminStore()
+      const resRecord = (adminStore.resellers || []).find(r => r.id === this.activeResellerId)
+      return resRecord?.allyConfig || this.sessionUser?.allyConfig || null
+    },
+
+    getResellerPlanPricing(platform, planKey) {
+      const adminStore = useAdminStore()
+      const plan = adminStore.pricingCatalog?.[platform]?.plans?.[planKey]
+      if (!plan) return null
+      return computeAllyStreamingPlanPricing(plan, platform, planKey, this.getActiveAllyConfig())
+    },
+
     requestManualPurchase({
       orderType = 'single',
       packageId = null,
@@ -9133,6 +9495,7 @@ export const useResellerStore = defineStore('reseller', {
       let orderPlatform = platform
       let orderPlanLabel = ''
       let pkgRef = null
+      let allyPricingMeta = null
 
       if (orderType === 'package' && packageId) {
         const computedPackages = adminStore.computedPackages || adminStore.packages || []
@@ -9148,9 +9511,10 @@ export const useResellerStore = defineStore('reseller', {
         if (!catalog) return { error: 'Plataforma no válida' }
         const plan = catalog.plans[planKey]
         if (!plan) return { error: 'Plan no válido' }
-        orderCost = Number(plan.providerCost || 0)
-        orderPrice = Number(plan.clientPrice || 0)
-        orderProfit = Number(plan.resellerProfit || 0)
+        allyPricingMeta = computeAllyStreamingPlanPricing(plan, platform, planKey, this.getActiveAllyConfig())
+        orderCost = allyPricingMeta.allyCost
+        orderPrice = allyPricingMeta.clientPrice
+        orderProfit = allyPricingMeta.allyProfit
         orderPlanLabel = plan.label
       }
 
@@ -9220,6 +9584,9 @@ export const useResellerStore = defineStore('reseller', {
         providerCost: orderCost,
         resellerProfit: orderProfit,
         clientPrice: orderPrice,
+        allyApplied: Boolean(allyPricingMeta?.isAlly),
+        allyTier: allyPricingMeta?.isAlly ? allyPricingMeta.tierMeta?.key : 'estandar',
+        allyDiscountPercent: Number(allyPricingMeta?.discountPercent || 0),
         walletDeducted,
         remainingToPay,
         resellerId: this.activeResellerId,

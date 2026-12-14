@@ -277,6 +277,7 @@ export default async function handler(req, res) {
     const cloudSettings = await fetchLiveCloudSettings()
     const hasLiveFirebase = Boolean(cloudSettings && (cloudSettings.pricingCatalog || cloudSettings.packages))
     const effectiveCatalog = normalizeEffectivePricingCatalog(cloudSettings?.pricingCatalog || {})
+    const { enrichStreamingPlanWithOfficialAR } = await import('../src/services/streamingPricingEngine.js')
 
     const orderedPlatforms = [
       ...Object.keys(STREAMING_PLATFORMS_META).filter(k => Boolean(effectiveCatalog[k])),
@@ -294,7 +295,9 @@ export default async function handler(req, res) {
           const screens = Number(plan?.units || 1)
           const providerPrice = Number(plan?.providerCost || unit.cost || 0)
           const distributorPrice = Number(plan?.resellerCost ?? providerPrice)
-          const price = Number(plan?.clientPrice || meta.minPrice || unit.unitPrice || 3800)
+          const rawPrice = Number(plan?.clientPrice || meta.minPrice || unit.unitPrice || 3800)
+          const enriched = enrichStreamingPlanWithOfficialAR({ ...plan, clientPrice: rawPrice, providerCost: providerPrice }, platform, key)
+          const price = Number(enriched.clientPrice || rawPrice)
           const distributorProfit = Number(
             plan?.resellerProfit !== undefined ? plan.resellerProfit : Math.max(0, price - distributorPrice)
           )
@@ -307,10 +310,18 @@ export default async function handler(req, res) {
             distributorPrice,
             price,
             distributorProfit,
+            officialBasePrice: enriched.officialBasePrice,
+            officialTaxRate: enriched.officialTaxRate,
+            officialTaxLabel: enriched.officialTaxLabel,
+            officialPrice: enriched.officialFinalPrice,
+            savingsAmount: enriched.savingsAmount,
+            savingsPercent: enriched.savingsPercent,
             formatted: {
               provider: formatArs(providerPrice),
               distributor: formatArs(distributorPrice),
               price: formatArs(price),
+              officialPrice: formatArs(enriched.officialFinalPrice),
+              savings: formatArs(enriched.savingsAmount),
               distributorProfit: formatArs(distributorProfit)
             }
           }

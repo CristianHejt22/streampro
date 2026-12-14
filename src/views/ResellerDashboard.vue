@@ -6,6 +6,7 @@ import { loadDb, DB_KEYS } from '../services/db'
 import { toPng } from 'html-to-image'
 import { generateMarketingCopy } from '../utils/marketing'
 import { sendLocalNotification, playNotificationSound } from '../services/notifications'
+import { ALLY_RESELLER_TIERS, computeAllyStreamingPlanPricing } from '../services/streamingPricingEngine'
 const FlyerGeneratorModal = defineAsyncComponent(() => import('../components/FlyerGeneratorModal.vue'))
 const SharePlaqueModal = defineAsyncComponent(() => import('../components/SharePlaqueModal.vue'))
 const ReceiptViewerModal = defineAsyncComponent(() => import('../components/ReceiptViewerModal.vue'))
@@ -483,6 +484,53 @@ const onManualPlanChange = () => {
   }
 }
 
+const activeResellerRecord = computed(() => {
+  return (adminStore.resellers || []).find(r => r.id === currentResellerId.value) || resellerStore.sessionUser || null
+})
+
+const activeAllyConfig = computed(() => {
+  return activeResellerRecord.value?.allyConfig || { enabled: false, tier: 'estandar', discountPercent: 0, platformOverrides: {} }
+})
+
+const activeAllyTierMeta = computed(() => {
+  const key = String(activeAllyConfig.value?.tier || 'estandar').toLowerCase()
+  return ALLY_RESELLER_TIERS[key] || ALLY_RESELLER_TIERS.estandar
+})
+
+const getPlanPricingForReseller = (platform, planKey, planOverride = null) => {
+  const plan = planOverride || adminStore.pricingCatalog?.[platform]?.plans?.[planKey]
+  if (!plan) return null
+  return computeAllyStreamingPlanPricing(plan, platform, planKey, activeAllyConfig.value)
+}
+
+const allyCatalogSearch = ref('')
+const allyStreamingRows = computed(() => {
+  const catalog = adminStore.pricingCatalog || {}
+  const q = allyCatalogSearch.value.trim().toLowerCase()
+  const rows = []
+  Object.entries(catalog).forEach(([platform, pData]) => {
+    if (!pData || !pData.plans) return
+    if (q && !platform.toLowerCase().includes(q) && !(pData.name || '').toLowerCase().includes(q)) return
+    const plans = Object.entries(pData.plans).map(([planKey, plan]) => {
+      const calc = computeAllyStreamingPlanPricing(plan, platform, planKey, activeAllyConfig.value)
+      return {
+        platform,
+        planKey,
+        label: plan.label || planKey,
+        units: plan.units || 1,
+        ...calc
+      }
+    })
+    rows.push({
+      platform,
+      name: pData.name || platform,
+      badge: pData.badge || '4K UHD',
+      plans
+    })
+  })
+  return rows
+})
+
 const selectedManualPlanDetails = computed(() => {
   const catalog = adminStore.pricingCatalog[manualPurchaseForm.value.platform]
   return catalog?.plans[manualPurchaseForm.value.planKey] || null
@@ -497,27 +545,36 @@ const selectedManualPackageDetails = computed(() => {
 const manualOrderPricing = computed(() => {
   if (manualPurchaseForm.value.orderType === 'package') {
     const pkg = selectedManualPackageDetails.value
-    if (!pkg) return { cost: 0, price: 0, profit: 0, walletAdj: resellerStore.getAdjustedWalletPrice(0) }
+    if (!pkg) return { cost: 0, price: 0, profit: 0, isAlly: false, discountPercent: 0, standardCost: 0, walletAdj: resellerStore.getAdjustedWalletPrice(0) }
     const cost = Number(pkg.resellerCost || pkg.providerCost || 0)
     const price = Number(pkg.promoPrice || 0)
     const profit = Number(pkg.resellerProfit || 0)
     return {
       cost,
+      standardCost: cost,
       price,
       profit,
+      isAlly: false,
+      discountPercent: 0,
       walletAdj: resellerStore.getAdjustedWalletPrice(cost)
     }
   } else {
     const plan = selectedManualPlanDetails.value
-    if (!plan) return { cost: 0, price: 0, profit: 0, walletAdj: resellerStore.getAdjustedWalletPrice(0) }
-    const cost = Number(plan.providerCost || 0)
-    const price = Number(plan.clientPrice || 0)
-    const profit = Number(plan.resellerProfit || 0)
+    if (!plan) return { cost: 0, standardCost: 0, price: 0, profit: 0, isAlly: false, discountPercent: 0, walletAdj: resellerStore.getAdjustedWalletPrice(0) }
+    const pricing = computeAllyStreamingPlanPricing(
+      plan,
+      manualPurchaseForm.value.platform,
+      manualPurchaseForm.value.planKey,
+      activeAllyConfig.value
+    )
     return {
-      cost,
-      price,
-      profit,
-      walletAdj: resellerStore.getAdjustedWalletPrice(cost)
+      cost: pricing.allyCost,
+      standardCost: pricing.standardCost,
+      price: pricing.clientPrice,
+      profit: pricing.allyProfit,
+      isAlly: pricing.isAlly,
+      discountPercent: pricing.discountPercent,
+      walletAdj: resellerStore.getAdjustedWalletPrice(pricing.allyCost)
     }
   }
 })
@@ -698,7 +755,9 @@ const selectedCalcPlan = computed(() => {
 })
 
 const calcTotalCost = computed(() => {
-  return (selectedCalcPlan.value?.providerCost || 0) * calcUnits.value
+  const pricing = getPlanPricingForReseller(calcPlatform.value, selectedCalcPlanKey.value, selectedCalcPlan.value)
+  const unitCost = pricing ? pricing.allyCost : (selectedCalcPlan.value?.providerCost || 0)
+  return unitCost * calcUnits.value
 })
 
 const calcTotalClientIncome = computed(() => {
@@ -1790,6 +1849,14 @@ const submitResellerGameInquiry = () => {
           <span>Mi Cuenta & Cobros</span>
         </button>
 
+        <span
+          v-if="activeAllyConfig.enabled"
+          :class="['px-3 py-1.5 rounded-xl text-[11px] font-black border flex items-center gap-1.5', activeAllyTierMeta.badgeClass]"
+          :title="activeAllyTierMeta.description"
+        >
+          <span>{{ activeAllyTierMeta.shortBadge }}</span>
+        </span>
+
         <div class="px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-xl text-right">
           <span class="text-[10px] uppercase font-bold text-slate-500 block">Billetera Disponible</span>
           <span class="text-xs font-black text-emerald-400 font-mono">${{ resellerStore.wallet }} ARS</span>
@@ -1805,14 +1872,21 @@ const submitResellerGameInquiry = () => {
       </div>
     </div>
 
-    <!-- Navegación Superior de Pestañas -->
-    <div class="flex flex-wrap gap-2 p-1.5 bg-slate-900/60 backdrop-blur w-fit rounded-2xl border border-slate-800">
+    <!-- Navegación Superior de Pestañas (Responsive scroll horizontal en móvil) -->
+    <div class="flex items-center gap-1.5 sm:gap-2 p-1.5 bg-slate-900/60 backdrop-blur w-full max-w-full overflow-x-auto no-scrollbar rounded-2xl border border-slate-800">
       <button 
         @click="tab = 'crm'" 
-        :class="['font-bold px-6 py-2.5 rounded-xl transition-all flex items-center gap-2 text-sm', tab === 'crm' ? 'bg-brand-accent text-slate-950 shadow-md font-black' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
+        :class="['font-bold px-4 sm:px-5 py-2.5 rounded-xl transition-all flex items-center gap-2 text-xs sm:text-sm shrink-0 whitespace-nowrap cursor-pointer', tab === 'crm' ? 'bg-brand-accent text-slate-950 shadow-md font-black' : 'text-slate-400 hover:text-white hover:bg-slate-800']"
       >
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path></svg>
         Panel de Clientes & Servicios
+      </button>
+      <button 
+        @click="tab = 'streaming_allies'" 
+        :class="['font-bold px-4 sm:px-5 py-2.5 rounded-xl transition-all flex items-center gap-2 text-xs sm:text-sm shrink-0 whitespace-nowrap cursor-pointer', tab === 'streaming_allies' ? 'bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 shadow-md font-black' : 'text-cyan-300 hover:text-white hover:bg-slate-800']"
+      >
+        <span>🤝</span>
+        <span>Aliados Streaming ({{ activeAllyConfig.enabled ? activeAllyTierMeta.shortBadge : 'Lista Adaptada' }})</span>
       </button>
       <button 
         @click="tab = 'packages'" 
@@ -4588,6 +4662,137 @@ const submitResellerGameInquiry = () => {
 
     </div>
 
+    <!-- PESTAÑA EXCLUSIVA: ALIADOS REVENDEDORES STREAMING CON PRECIOS ADAPTADOS -->
+    <div v-else-if="tab === 'streaming_allies'" class="space-y-6 animate-in fade-in duration-300">
+      <div class="bg-gradient-to-br from-slate-900 via-cyan-950/30 to-slate-950 border border-cyan-500/35 rounded-3xl p-5 sm:p-7 space-y-4 shadow-xl">
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+          <div class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xl">🤝</span>
+              <h3 class="text-lg sm:text-xl font-black text-white">Programa de Aliados Streaming · Tarifas Adaptadas</h3>
+              <span :class="['text-[11px] font-black px-2.5 py-0.5 rounded-full border', activeAllyTierMeta.badgeClass]">
+                {{ activeAllyTierMeta.shortBadge }}
+              </span>
+            </div>
+            <p class="text-xs text-slate-300">
+              {{ activeAllyConfig.enabled
+                ? `Tienes activa tu tarifa mayorista adaptada (-${activeAllyConfig.discountPercent ?? activeAllyTierMeta.discountPercent}% sobre costo estándar en cuentas Streaming, calculada automáticamente sobre cada pedido).`
+                : 'Actualmente estás en tarifa estándar. Puedes solicitar la activación como Aliado Streaming para recibir descuentos mayoristas adaptados (-10% a -22%) por plataforma.' }}
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              @click="() => { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('streamepro:open-live-chat', { detail: { topic: 'Programa Aliados Streaming', prefill: `Hola Admin! Soy ${currentResellerId} y quiero consultar/activar tarifas de Aliado Streaming.` } })) }"
+              class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950 font-black text-xs shadow cursor-pointer flex items-center gap-1.5"
+            >
+              <span>💬</span>
+              <span>{{ activeAllyConfig.enabled ? 'Consultar Cupos / Soporte Aliado' : 'Solicitar Nivel Aliado en Vivo' }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Comparativa de Niveles de Aliado -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div
+            v-for="tier in ALLY_RESELLER_TIERS"
+            :key="tier.key"
+            :class="[
+              'p-3.5 rounded-2xl border transition-all',
+              activeAllyTierMeta.key === tier.key
+                ? 'bg-cyan-500/15 border-cyan-400 shadow-[0_0_20px_rgba(34,211,238,0.18)]'
+                : 'bg-slate-950/70 border-slate-800 opacity-80'
+            ]"
+          >
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <strong class="text-white text-xs">{{ tier.name }}</strong>
+              <span v-if="activeAllyTierMeta.key === tier.key" class="text-[9px] font-black uppercase bg-cyan-400 text-slate-950 px-1.5 py-0.5 rounded">Actual</span>
+            </div>
+            <div class="text-base font-black font-mono text-emerald-400">
+              {{ tier.discountPercent > 0 ? `-${tier.discountPercent}% Costo` : 'Tarifa Base' }}
+            </div>
+            <p class="text-[11px] text-slate-400 mt-1 leading-snug">{{ tier.description }}</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Buscador y Grilla de Precios Adaptados por Plataforma -->
+      <div class="bg-slate-900/60 border border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h4 class="text-base font-black text-white">Lista Oficial de Plataformas y Costos Adaptados</h4>
+            <p class="text-xs text-slate-400">Compara Precio Oficial AR con impuestos, PVP Plataforma StreamePro, tu costo adaptado y ganancia neta.</p>
+          </div>
+          <input
+            v-model="allyCatalogSearch"
+            type="text"
+            placeholder="Filtrar plataforma (ej: Netflix, Max, Spotify)..."
+            class="w-full sm:w-72 bg-slate-950 border border-slate-800 focus:border-cyan-400 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
+          />
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div
+            v-for="item in allyStreamingRows"
+            :key="item.platform"
+            class="bg-slate-950/90 border border-slate-800 rounded-2xl p-4 space-y-3"
+          >
+            <div class="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <div>
+                <h5 class="font-black text-white text-sm">{{ item.name }}</h5>
+                <span class="text-[10px] font-mono text-slate-400">{{ item.platform }} · {{ item.badge }}</span>
+              </div>
+              <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                {{ item.plans.length }} planes
+              </span>
+            </div>
+
+            <div class="space-y-2">
+              <div
+                v-for="pl in item.plans"
+                :key="pl.planKey"
+                class="bg-slate-900/70 border border-slate-800/80 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div class="min-w-0">
+                  <div class="font-bold text-white flex items-center gap-1.5 flex-wrap">
+                    <span>{{ pl.label }}</span>
+                    <span v-if="pl.isCustomAllyOverride" class="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                      Tarifa Especial
+                    </span>
+                  </div>
+                  <div class="text-[10px] font-mono text-slate-400 mt-0.5">
+                    Oficial AR c/ imp.: <span class="line-through">${{ Number(pl.officialFinalPrice || 0).toLocaleString('es-AR') }}</span>
+                    · PVP: <strong class="text-sky-300">${{ Number(pl.clientPrice || 0).toLocaleString('es-AR') }}</strong>
+                    <span v-if="pl.customerSavingsPercent > 0" class="text-emerald-400"> (-{{ pl.customerSavingsPercent }}%)</span>
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between sm:justify-end gap-3 shrink-0 font-mono">
+                  <div class="text-right">
+                    <div class="text-[10px] text-slate-400">
+                      Costo:
+                      <span v-if="pl.isAlly && pl.allySavingsVsStandard > 0" class="line-through text-slate-500 mr-1">${{ pl.standardCost.toLocaleString('es-AR') }}</span>
+                      <strong class="text-cyan-300">${{ pl.allyCost.toLocaleString('es-AR') }}</strong>
+                    </div>
+                    <div class="text-[11px] font-black text-emerald-400">
+                      Ganás +${{ pl.allyProfit.toLocaleString('es-AR') }} ({{ pl.allyMarginPercent }}%)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    @click="showManualPurchaseModal = true; manualPurchaseForm.orderType = 'single'; manualPurchaseForm.platform = pl.platform; manualPurchaseForm.planKey = pl.planKey; onManualPlanChange()"
+                    class="px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px] font-sans cursor-pointer shrink-0"
+                  >
+                    Pedir →
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
 
     <!-- MODAL GESTIÓN Y AUDITORÍA DE BILLETERA (Historial de Movimientos y Cargas) -->
     <div v-if="showWalletModal" class="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5 pt-16 sm:pt-6 pb-6 overflow-y-auto overscroll-contain bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -4779,7 +4984,7 @@ const submitResellerGameInquiry = () => {
               <label class="block font-bold uppercase text-slate-400 mb-1">Plan / Capacidad</label>
               <select v-model="manualPurchaseForm.planKey" @change="onManualPlanChange" class="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-white font-semibold outline-none cursor-pointer">
                 <option v-for="(pVal, pKey) in adminStore.pricingCatalog[manualPurchaseForm.platform]?.plans" :key="pKey" :value="pKey">
-                  {{ pVal.label }}
+                  {{ pVal.label }} · Costo: ${{ (getPlanPricingForReseller(manualPurchaseForm.platform, pKey, pVal)?.allyCost ?? pVal.providerCost ?? 0).toLocaleString('es-AR') }}
                 </option>
               </select>
             </div>
@@ -4828,10 +5033,14 @@ const submitResellerGameInquiry = () => {
             </div>
           </div>
 
-          <!-- Resumen de Costos y Ganancia -->
+          <!-- Resumen de Costos y Ganancia (con Tarifa Aliado Streaming si aplica) -->
           <div class="bg-slate-950 p-3.5 rounded-xl border border-slate-800 grid grid-cols-3 gap-2 text-center font-mono">
             <div>
-              <span class="text-[10px] uppercase font-bold text-slate-500 block">Tu Costo Mayorista</span>
+              <span class="text-[10px] uppercase font-bold text-slate-500 block">
+                Tu Costo
+                <span v-if="manualOrderPricing.isAlly && manualOrderPricing.discountPercent > 0" class="text-cyan-400">(-{{ manualOrderPricing.discountPercent }}% Aliado)</span>
+              </span>
+              <span v-if="manualOrderPricing.isAlly && manualOrderPricing.standardCost > manualOrderPricing.cost" class="text-[10px] line-through text-slate-500 mr-1">${{ manualOrderPricing.standardCost.toLocaleString('es-AR') }}</span>
               <span class="text-sm font-black text-amber-400">${{ manualOrderPricing.cost.toLocaleString('es-AR') }} ARS</span>
             </div>
             <div>
@@ -5132,7 +5341,9 @@ const submitResellerGameInquiry = () => {
           <!-- Cuadro de Rentabilidad Proyectada -->
           <div class="bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-950/40 p-4 rounded-2xl border border-emerald-500/30 space-y-3 font-mono">
             <div class="flex justify-between items-center text-xs">
-              <span class="text-slate-400">Costo Mayorista Total ({{ calcUnits }} unid.):</span>
+              <span class="text-slate-400">
+                Costo {{ activeAllyConfig.enabled ? `Aliado (-${activeAllyConfig.discountPercent ?? activeAllyTierMeta.discountPercent}%)` : 'Mayorista' }} Total ({{ calcUnits }} unid.):
+              </span>
               <span class="text-slate-200 font-bold">${{ calcTotalCost.toLocaleString() }} ARS</span>
             </div>
             <div class="flex justify-between items-center text-xs">

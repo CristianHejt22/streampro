@@ -30,6 +30,32 @@ const showPortalGiftCardModal = ref(false)
 const portalGiftCardModalTab = ref('create')
 const showEditBirthdayModal = ref(false)
 const editBirthdayInput = ref('')
+const portalChatReplies = ref({})
+
+const openLiveSupportChatFromPortal = (topic = 'Soporte Portal Cliente') => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('streamepro:open-live-chat', { detail: { topic } }))
+  }
+}
+
+const sendPortalTicketFollowUp = (ticket) => {
+  const txt = String(portalChatReplies.value[ticket.id] || '').trim()
+  if (!txt) return
+  const profile = primaryAuthenticatedUser.value
+  const res = adminStore.sendSupportChatMessage({
+    ticketId: ticket.id,
+    senderRole: 'client',
+    senderName: profile?.name || ticket.clientName || 'Cliente',
+    phone: profile?.phone || ticket.phone || '',
+    clientNumber: profile?.clientNumber || ticket.clientNumber || 'CLI',
+    resellerId: ticket.resellerId || 'DIRECT',
+    text: txt
+  })
+  if (res?.success) {
+    portalChatReplies.value[ticket.id] = ''
+    toast.add('💬 Mensaje enviado en vivo al equipo de Soporte.', 'success')
+  }
+}
 
 const primaryAuthenticatedUser = computed(() => {
   return authenticatedUsers.value[0] || authenticatedClients.value[0] || authenticatedOrders.value[0] || null
@@ -966,19 +992,19 @@ const getGameInstallSteps = (order) => {
 </script>
 
 <template>
-  <div class="max-w-3xl mx-auto mt-6">
+  <div class="max-w-3xl mx-auto mt-1 sm:mt-6">
     <Transition name="fade" mode="out-in">
       <!-- Estado Bloqueado: Acceso Seguro -->
-      <div v-if="!isUnlocked" class="bg-slate-900/60 backdrop-blur-xl p-8 sm:p-10 rounded-3xl border border-slate-700/50 shadow-2xl text-center relative overflow-hidden">
+      <div v-if="!isUnlocked" class="bg-slate-900/60 backdrop-blur-xl p-5 sm:p-10 rounded-3xl border border-slate-700/50 shadow-2xl text-center relative overflow-hidden">
         <div class="absolute inset-0 bg-gradient-to-b from-brand-accent/5 to-transparent pointer-events-none"></div>
         
-        <div class="w-20 h-20 bg-slate-800 rounded-2xl flex items-center justify-center mx-auto mb-6 border border-slate-700 shadow-inner relative">
+        <div class="w-14 h-14 sm:w-20 sm:h-20 bg-slate-800 rounded-2xl flex items-center justify-center mx-auto mb-4 sm:mb-6 border border-slate-700 shadow-inner relative">
           <div class="absolute inset-0 bg-brand-accent/20 animate-pulse rounded-2xl"></div>
-          <svg class="w-10 h-10 text-brand-accent relative z-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 008 11a4 4 0 118 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0015.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 008 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"></path></svg>
+          <svg class="w-8 h-8 sm:w-10 sm:h-10 text-brand-accent relative z-10" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 008 11a4 4 0 118 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0015.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 008 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"></path></svg>
         </div>
         
-        <h2 class="text-3xl font-black mb-2 text-white">Bóveda de Credenciales & Pedidos</h2>
-        <p class="text-slate-400 mb-6 max-w-md mx-auto text-xs leading-relaxed">
+        <h2 class="text-2xl sm:text-3xl font-black mb-2 text-white">Bóveda de Credenciales & Pedidos</h2>
+        <p class="text-slate-400 mb-5 sm:mb-6 max-w-md mx-auto text-xs leading-relaxed">
           Accede a tus cuentas oficiales de PlayStation PS5/PS4/PS3, suscripciones de streaming, seguimiento de pedidos físicos y reportes de garantía.
         </p>
         
@@ -1785,42 +1811,98 @@ const getGameInstallSteps = (order) => {
           </div>
         </div>
 
-        <!-- ==================== PESTAÑA 4: REPORTES & AYUDA EN GARANTÍA ==================== -->
+        <!-- ==================== PESTAÑA 4: REPORTES, CHAT EN VIVO & AYUDA EN GARANTÍA ==================== -->
         <div v-else-if="portalTab === 'support'" class="space-y-4">
           <div class="bg-slate-900/60 border border-slate-800 p-5 rounded-2xl flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h4 class="text-sm font-black text-white">Centro de Ayuda y Reportes de Garantía</h4>
-              <p class="text-xs text-slate-400">Envía reportes sobre credenciales, candados o renovaciones y sigue su estado en tiempo real.</p>
+              <h4 class="text-sm font-black text-white">Centro de Ayuda, Chat en Vivo y Garantía</h4>
+              <p class="text-xs text-slate-400">Chatea en vivo con Soporte Técnico o envía reportes de credenciales, candados o renovaciones.</p>
             </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                @click="openLiveSupportChatFromPortal('Ayuda en Mi Portal StreamePro')"
+                class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:brightness-110 text-slate-950 font-black text-xs shadow cursor-pointer flex items-center gap-1.5"
+              >
+                <span>💬</span>
+                <span>Abrir Chat en Vivo</span>
+              </button>
+              <button
+                type="button"
+                @click="openSupportTicketModal('general')"
+                class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs shadow cursor-pointer"
+              >
+                ➕ Nuevo Reporte
+              </button>
+            </div>
+          </div>
+
+          <div v-if="customerSupportTickets.length === 0" class="text-center py-10 bg-slate-900/40 rounded-2xl border border-slate-800 text-slate-400 text-xs space-y-2">
+            <p>No tienes tickets o chats abiertos. ¡Todos tus servicios funcionan con normalidad!</p>
             <button
               type="button"
-              @click="openSupportTicketModal('general')"
-              class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs shadow cursor-pointer"
+              @click="openLiveSupportChatFromPortal('Consulta General')"
+              class="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-bold text-xs cursor-pointer"
             >
-              ➕ Nuevo Reporte / Consulta
+              💬 Iniciar Chat con Soporte
             </button>
           </div>
 
-          <div v-if="customerSupportTickets.length === 0" class="text-center py-10 bg-slate-900/40 rounded-2xl border border-slate-800 text-slate-400 text-xs">
-            No tienes tickets de soporte abiertos. ¡Todos tus servicios funcionan con normalidad!
-          </div>
-
           <div v-else class="space-y-3">
-            <div v-for="t in customerSupportTickets" :key="t.id" class="bg-slate-900/60 border border-slate-800 p-4 rounded-2xl space-y-2 text-xs">
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
+            <div v-for="t in customerSupportTickets" :key="t.id" class="bg-slate-900/60 border border-slate-800 p-4 rounded-2xl space-y-2.5 text-xs">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-2 flex-wrap">
                   <span class="font-mono font-bold text-slate-300 bg-slate-950 px-2 py-0.5 rounded border border-slate-800">{{ t.id }}</span>
                   <strong class="text-white">{{ t.subject }}</strong>
+                  <span v-if="t.type === 'live_chat'" class="text-[10px] font-black px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                    💬 Chat en Vivo
+                  </span>
                 </div>
                 <span :class="['px-2.5 py-0.5 rounded-full text-[10px] font-black', t.status === 'Resuelto' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30']">
                   {{ t.status }}
                 </span>
               </div>
-              <p class="text-slate-300">{{ t.message }}</p>
-              <div v-if="t.adminReply" class="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-emerald-200">
-                <strong class="block text-[10px] uppercase text-emerald-400 mb-0.5">Respuesta de Soporte Oficial:</strong>
-                {{ t.adminReply }}
+
+              <!-- Hilo de mensajes en vivo cuando exista -->
+              <div v-if="Array.isArray(t.messages) && t.messages.length > 0" class="space-y-1.5 bg-slate-950/75 p-3 rounded-xl border border-slate-800/80 max-h-52 overflow-y-auto custom-scrollbar">
+                <div
+                  v-for="m in t.messages"
+                  :key="m.id"
+                  :class="['p-2 rounded-xl text-[11px]', m.senderRole === 'admin' ? 'bg-emerald-950/40 border border-emerald-500/30 text-emerald-100' : 'bg-slate-900 border border-slate-800 text-slate-200']"
+                >
+                  <div class="flex items-center justify-between text-[9px] font-bold uppercase mb-0.5">
+                    <span :class="m.senderRole === 'admin' ? 'text-emerald-400' : 'text-sky-300'">
+                      {{ m.senderRole === 'admin' ? '🛡️ Soporte Oficial' : (m.senderName || 'Tú') }}
+                    </span>
+                    <span class="text-slate-500 font-mono">{{ m.timeLabel }}</span>
+                  </div>
+                  <p class="whitespace-pre-wrap">{{ m.text }}</p>
+                </div>
               </div>
+              <template v-else>
+                <p class="text-slate-300">{{ t.message }}</p>
+                <div v-if="t.adminReply" class="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 text-emerald-200">
+                  <strong class="block text-[10px] uppercase text-emerald-400 mb-0.5">Respuesta de Soporte Oficial:</strong>
+                  {{ t.adminReply }}
+                </div>
+              </template>
+
+              <!-- Caja rápida para seguir chateando sobre este ticket/chat -->
+              <form @submit.prevent="sendPortalTicketFollowUp(t)" class="flex items-center gap-2 pt-1">
+                <input
+                  v-model="portalChatReplies[t.id]"
+                  type="text"
+                  placeholder="Responder o enviar un mensaje al soporte..."
+                  class="flex-1 bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 py-1.5 text-[11px] text-white outline-none"
+                />
+                <button
+                  type="submit"
+                  class="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px] cursor-pointer shrink-0"
+                >
+                  Enviar →
+                </button>
+              </form>
+
               <div class="text-[10px] text-slate-500 font-mono">{{ t.dateLabel }}</div>
             </div>
           </div>
